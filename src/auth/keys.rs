@@ -240,23 +240,38 @@ impl KeySet {
     /// `retired_at IS NULL`, terbaru dulu. `retired` berisi `kid` yang sudah
     /// dipensiunkan: filenya boleh saja masih ada di disk (retire sengaja tidak
     /// menghapus file), tetapi kunci itu tidak boleh ikut JWKS maupun dipakai
-    /// memverifikasi token.
+    /// memverifikasi token. Status pensiun selalu menang atas keberadaan file.
     ///
     /// Material private diambil dari file `<kid>.pem` kalau ada; kalau tidak,
-    /// kunci tetap bisa memverifikasi lewat `public_pem` di database. Bila
-    /// `live` kosong (database belum diisi, misalnya di unit test), semua file
-    /// di SANCA_KEY_DIR dianggap hidup kecuali yang ada di `retired`.
+    /// kunci tetap bisa memverifikasi lewat `public_pem` di database. File yang
+    /// `kid`-nya belum punya baris DB sama sekali dianggap hidup (backfill).
     pub fn load(
         config: &Config,
         live: &[(String, String)],
         retired: &[String],
     ) -> Result<Self, KeyError> {
         let pensiun: HashSet<&str> = retired.iter().map(String::as_str).collect();
-        let dari_dir = private_keys_in_dir(config)?;
 
-        // Kunci aktif = baris hidup terbaru yang file private-nya ada, supaya
-        // hasil `sanca key rotate` langsung terpakai setelah server restart.
-        let kid_aktif = active_kid(config, live);
+        // File milik kunci pensiun dibuang di sini, sekali, supaya tidak ada
+        // jalur lain di fungsi ini yang masih bisa menghidupkannya kembali.
+        let dari_dir: Vec<(String, SigningKey)> = private_keys_in_dir(config)?
+            .into_iter()
+            .filter(|(kid, _)| !pensiun.contains(kid.as_str()))
+            .collect();
+
+        let kid_aktif = match kid_aktif(config, live, &pensiun) {
+            Some(kid) => kid,
+            None => {
+                // Tidak ada penanda tangan yang sah. Di dev kita boleh
+                // melahirkan kunci baru (barisnya didaftarkan pemanggil lewat
+                // `backfill`); di prod server lebih baik mati daripada jalan
+                // tanpa kunci.
+                if config.is_prod() {
+                    return Err(KeyError::Missing);
+                }
+                kid_baru(&config.jwt_kid)
+            }
+        };
 
         // `load_or_generate` memakai `jwt_kid` sebagai nama file, jadi kunci
         // aktif cukup ditunjuk lewat salinan config.
@@ -266,34 +281,25 @@ impl KeySet {
 
         let mut keyset = Self::from_signing_key(active);
 
-        // (a) Kunci hidup menurut database adalah daftar resminya.
+        // (a) Kunci hidup dari file: baris DB hidup, ditambah file yang belum
+        // punya baris DB sama sekali. Kunci pensiun sudah dibuang di atas.
+        for (kid, key) in dari_dir {
+            if keyset.verifiers.contains_key(&kid) || pensiun.contains(kid.as_str()) {
+                continue;
+            }
+            let jwk = key.jwk();
+            keyset.insert(kid, key.decoding_key.clone(), jwk);
+        }
+
+        // (b) Baris hidup yang file private-nya sudah tidak ada tetap boleh
+        // memverifikasi token lama lewat public key di database.
         for (kid, public_pem) in live {
             if pensiun.contains(kid.as_str()) || keyset.verifiers.contains_key(kid) {
                 continue;
             }
 
-            match dari_dir.iter().find(|(k, _)| k == kid) {
-                Some((_, key)) => {
-                    let jwk = key.jwk();
-                    keyset.insert(kid.clone(), key.decoding_key.clone(), jwk);
-                }
-                None => {
-                    let (decoding_key, jwk) = verifier_from_public_pem(kid, public_pem)?;
-                    keyset.insert(kid.clone(), decoding_key, jwk);
-                }
-            }
-        }
-
-        // (b) Jaring pengaman untuk jalur tanpa database (test, bootstrap awal):
-        // setiap file yang bukan milik kunci pensiun dianggap hidup.
-        if live.is_empty() {
-            for (kid, key) in dari_dir {
-                if pensiun.contains(kid.as_str()) || keyset.verifiers.contains_key(&kid) {
-                    continue;
-                }
-                let jwk = key.jwk();
-                keyset.insert(kid, key.decoding_key, jwk);
-            }
+            let (decoding_key, jwk) = verifier_from_public_pem(kid, public_pem)?;
+            keyset.insert(kid.clone(), decoding_key, jwk);
         }
 
         Ok(keyset)
@@ -429,10 +435,14 @@ pub async fn retire(
         .into_iter()
         .map(|row| (row.kid, row.public_pem))
         .collect();
+    let pensiun = crate::db::keys::list_retired(pool)
+        .await
+        .map_err(db_error)?;
+    let pensiun_himpunan: HashSet<&str> = pensiun.iter().map(String::as_str).collect();
 
     // Aturan kunci aktif harus sama persis dengan yang dipakai `KeySet::load`,
     // supaya CLI dan server tidak pernah berbeda pendapat.
-    if active_kid(config, &live) == kid {
+    if kid_aktif(config, &live, &pensiun_himpunan).as_deref() == Some(kid) {
         return Err(KeyError::Active(kid.to_string()));
     }
 
@@ -460,20 +470,36 @@ pub async fn retire(
 ///
 /// Urutan baris (terbaru dulu) datang dari `signing_keys.created_at`, jadi
 /// kunci hasil `rotate` otomatis menjadi penanda tangan setelah restart.
-/// Kalau tidak ada baris yang cocok, jatuh ke `JWT_KID`; pemanggil yang
-/// memutuskan generate kunci baru (hanya di dev).
-fn active_kid(config: &Config, live: &[(String, String)]) -> String {
+/// Kunci yang ada di `pensiun` tidak pernah dipilih, walaupun file `.pem`-nya
+/// masih tergeletak di direktori kunci: status pensiun di database selalu
+/// menang. `None` berarti tidak ada penanda tangan yang sah; pemanggil yang
+/// memutuskan generate kunci baru (hanya di dev) atau gagal (prod).
+fn kid_aktif(
+    config: &Config,
+    live: &[(String, String)],
+    pensiun: &HashSet<&str>,
+) -> Option<String> {
     if config.jwt_private_key_pem.is_some() || config.jwt_private_key_path.is_some() {
-        return config.jwt_kid.clone();
+        return Some(config.jwt_kid.clone());
     }
 
-    if let Some(dir) = &config.sanca_key_dir
-        && let Some((kid, _)) = live.iter().find(|(kid, _)| key_path(dir, kid).is_file())
+    let dir = config.sanca_key_dir.as_deref()?;
+
+    if let Some((kid, _)) = live
+        .iter()
+        .find(|(kid, _)| !pensiun.contains(kid.as_str()) && key_path(dir, kid).is_file())
     {
-        return kid.clone();
+        return Some(kid.clone());
     }
 
-    config.jwt_kid.clone()
+    // Jalur tanpa database (unit test) atau kunci dari env: pakai `JWT_KID`
+    // selama kunci itu tidak dipensiunkan.
+    let kid = &config.jwt_kid;
+    if !pensiun.contains(kid.as_str()) && key_path(dir, kid).is_file() {
+        return Some(kid.clone());
+    }
+
+    None
 }
 
 /// Terjemahkan kegagalan query `signing_keys` menjadi `KeyError`.

@@ -301,7 +301,8 @@ async fn retire_kunci_lama_menghilangkan_kid_dari_jwks(pool: PgPool) {
         .into_iter()
         .map(|row| (row.kid, row.public_pem))
         .collect();
-    let sesudah = KeySet::load(&config, &pasangan, &[]).expect("keyset sesudah retire");
+    let pensiun = db_keys::list_retired(&pool).await.expect("list_retired");
+    let sesudah = KeySet::load(&config, &pasangan, &pensiun).expect("keyset sesudah retire");
     let kid = kid_di_jwks(&sesudah);
     assert_eq!(kid, vec![baru.kid.clone()], "hanya kunci baru yang tersisa");
     assert!(sesudah.verifier(&lama.kid).is_none());
@@ -359,6 +360,112 @@ async fn bootstrap_mendaftarkan_baris_dan_memuat_semua_kunci_hidup(pool: PgPool)
         dir.join("kunci-lama.pem").exists(),
         "file kunci pensiun tidak boleh dihapus"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Regresi bug kritis: kunci yang sudah dipensiunkan tidak boleh dipakai lagi
+/// hanya karena file `.pem`-nya masih ada di disk. Status di database adalah
+/// sumber kebenaran; file hanya menyediakan material private.
+#[sqlx::test]
+async fn retire_kunci_tetapi_file_masih_ada_tetap_diabaikan(pool: PgPool) {
+    let dir = dir_uji("retire-file-ada");
+
+    let config = config_uji(&dir, "kunci-lama");
+    let lama = SigningKey::load_or_generate(&config).expect("kunci lama");
+    let token_lama = jwt::sign_access(&KeySet::from_signing_key(lama), &claims("core"))
+        .expect("tandatangani dengan kunci lama");
+
+    // Startup pertama: baris kunci lama didaftarkan dari file, kunci baru
+    // lahir lewat rotate.
+    keys::bootstrap(&pool, &config)
+        .await
+        .expect("bootstrap awal");
+    let baru = keys::rotate(&pool, &config).await.expect("rotate");
+
+    // Kunci lama dipensiunkan; file `.pem`-nya sengaja dibiarkan ada.
+    keys::retire(&pool, &config, "kunci-lama")
+        .await
+        .expect("retire kunci lama");
+    assert!(
+        dir.join("kunci-lama.pem").exists(),
+        "file kunci pensiun tetap ada di disk"
+    );
+
+    // Restart: file itu masih terbaca, tetapi tidak boleh hidup lagi.
+    let keyset = keys::bootstrap(&pool, &config)
+        .await
+        .expect("bootstrap setelah retire");
+
+    assert_eq!(keyset.kid(), baru.kid, "penanda tangan harus kunci baru");
+    assert_eq!(
+        kid_di_jwks(&keyset),
+        vec![baru.kid.clone()],
+        "JWKS hanya boleh memuat kunci hidup"
+    );
+    assert!(
+        keyset.verifier("kunci-lama").is_none(),
+        "kunci pensiun tidak boleh punya verifier walau filenya ada"
+    );
+    assert_eq!(
+        jwt::verify_access(&config, &keyset, &token_lama, "core").unwrap_err(),
+        JwtError::UnknownKid,
+        "token dari kunci pensiun harus ditolak"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Kasus paling parah: satu-satunya kunci dipensiunkan lewat database
+/// (`retired_at` terisi) sementara filenya masih ada. Server dev tidak boleh
+/// memakainya lagi; ia harus melahirkan penanda tangan baru.
+#[sqlx::test]
+async fn satu_kunci_pensiun_dengan_file_ada_tidak_dipakai_lagi(pool: PgPool) {
+    let dir = dir_uji("pensiun-tunggal");
+
+    let config = config_uji(&dir, "sanca-dev");
+    let lama = SigningKey::load_or_generate(&config).expect("kunci dev");
+    let token_lama = jwt::sign_access(&KeySet::from_signing_key(lama), &claims("core"))
+        .expect("tandatangani dengan kunci dev");
+
+    keys::bootstrap(&pool, &config)
+        .await
+        .expect("bootstrap awal");
+
+    // Setara keadaan nyata di mesin dev: baris dipensiunkan langsung di DB,
+    // file `sanca-dev.pem` tidak disentuh.
+    sqlx::query("UPDATE signing_keys SET is_active = false, retired_at = now() WHERE kid = $1")
+        .bind("sanca-dev")
+        .execute(&pool)
+        .await
+        .expect("pensiunkan sanca-dev di database");
+    assert!(dir.join("sanca-dev.pem").exists(), "file tetap ada");
+
+    let keyset = keys::bootstrap(&pool, &config)
+        .await
+        .expect("bootstrap setelah pensiun");
+
+    let kid = kid_di_jwks(&keyset);
+    assert_ne!(
+        keyset.kid(),
+        "sanca-dev",
+        "kunci pensiun tidak boleh jadi penanda tangan"
+    );
+    assert!(
+        !kid.contains(&"sanca-dev".to_string()),
+        "JWKS tidak boleh memuat kunci pensiun: {kid:?}"
+    );
+    assert!(keyset.verifier("sanca-dev").is_none());
+    assert_eq!(
+        jwt::verify_access(&config, &keyset, &token_lama, "core").unwrap_err(),
+        JwtError::UnknownKid
+    );
+
+    // Penanda tangan baru harus punya baris hidup, supaya restart berikutnya
+    // tidak melahirkan kunci lagi.
+    let hidup = db_keys::list_active(&pool).await.expect("list_active");
+    assert_eq!(hidup.len(), 1, "tepat satu kunci hidup: {hidup:?}");
+    assert_eq!(hidup[0].kid, keyset.kid());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
