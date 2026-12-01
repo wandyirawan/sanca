@@ -6,8 +6,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use serde::Serialize;
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
+use utoipa::ToSchema;
 
 use crate::state::AppState;
 
@@ -22,8 +24,19 @@ pub fn router() -> Router<AppState> {
         .route("/api/health/metrics", get(metrics))
 }
 
-async fn healthz() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HealthResponse {
+    pub status: &'static str,
+}
+
+/// Kesehatan service.
+#[utoipa::path(
+    get,
+    path = "/healthz",
+    responses((status = 200, description = "OK", body = HealthResponse))
+)]
+pub(crate) async fn healthz() -> Json<HealthResponse> {
+    Json(HealthResponse { status: "ok" })
 }
 
 /// Kesiapan untuk load balancer dan probe container: 200 hanya kalau

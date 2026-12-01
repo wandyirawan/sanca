@@ -6,6 +6,7 @@ pub mod health;
 pub mod jwks;
 pub mod me;
 pub mod oauth_authorize;
+pub mod openapi;
 pub mod rbac;
 pub mod token;
 pub mod userinfo;
@@ -33,5 +34,6 @@ pub fn router() -> Router<AppState> {
         .merge(oauth_authorize::router())
         .merge(rbac::router())
         .merge(users::router())
+        .merge(openapi::router())
         .merge(console::router())
 }
