@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT u.id, u.email::text AS \"email!\", u.display_name,\n               u.status AS \"status: UserStatus\", u.is_superadmin,\n               (SELECT count(*) FROM user_roles ur WHERE ur.user_id = u.id)\n                   AS \"role_count!\"\n        FROM users u\n        WHERE $1::text IS NULL\n           OR u.email::text ILIKE $1\n           OR u.display_name ILIKE $1\n        ORDER BY u.email\n        LIMIT $2 OFFSET $3\n        ",
+  "query": "\n        SELECT id, email::text AS \"email!\", display_name,\n               status AS \"status: UserStatus\", is_superadmin, token_version,\n               created_at, updated_at\n        FROM users\n        WHERE ($1::text IS NULL\n           OR email::text ILIKE $1\n           OR display_name ILIKE $1)\n          AND ($4::user_status IS NULL OR status = $4)\n        ORDER BY email\n        LIMIT $2 OFFSET $3\n        ",
   "describe": {
     "columns": [
       {
@@ -66,16 +66,55 @@
       },
       {
         "ordinal": 5,
-        "name": "role_count!",
-        "type_info": "Int8",
-        "origin": "Expression"
+        "name": "token_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "token_version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "updated_at"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
         "Text",
         "Int8",
-        "Int8"
+        "Int8",
+        {
+          "Custom": {
+            "name": "user_status",
+            "kind": {
+              "Enum": [
+                "active",
+                "disabled",
+                "pending"
+              ]
+            }
+          }
+        }
       ]
     },
     "nullable": [
@@ -84,8 +123,10 @@
       false,
       false,
       false,
-      null
+      false,
+      false,
+      false
     ]
   },
-  "hash": "578adcfa1154c63cf4dbd5e2b293ae60d40e4036ea722edaf824e62d6d4a3d1c"
+  "hash": "f446ef257d45a40fa5d9918cfbe08fc7577770c9d10345c8c96d6f6c27a692c5"
 }

@@ -21,16 +21,18 @@ use crate::auth::extractor::AuthUser;
 use crate::console::ConsoleSession;
 use crate::console::helpers;
 use crate::console::views::{
-    Notice, UserDetailFields, UserDetailModal, UserFormFields, UserFormModal, UserFormPage,
-    UserRowView, UsersData, UsersPage, UsersRows,
+    AttributeView, Notice, PersonView, UserDetailFields, UserDetailModal, UserFormFields,
+    UserFormModal, UserFormPage, UserRowView, UsersData, UsersPage, UsersRows,
 };
 use crate::db::rbac;
-use crate::db::users::{self, UserStatus};
+use crate::db::users::UserStatus;
+use crate::db::{attributes, users};
 use crate::domain::users as domain_users;
 use crate::domain::users::{NewUser, UserChanges};
 use crate::error::AppError;
 use crate::middleware::csrf;
 use crate::state::AppState;
+use serde_json::Value;
 
 /// Jumlah baris per halaman. Sama dengan default API supaya dua jalur tidak
 /// memberi kesan katalog yang berbeda.
@@ -52,6 +54,10 @@ pub fn router() -> Router<AppState> {
 pub struct ListQuery {
     #[serde(default)]
     pub q: String,
+    /// Filter status (`active`, `disabled`, `pending`); nilai asing diabaikan
+    /// menjadi "semua" supaya URL usil tidak menghasilkan halaman error.
+    #[serde(default)]
+    pub status: String,
     #[serde(default)]
     pub offset: i64,
     /// Kode hasil aksi dari redirect sebelumnya (`?ok=created`).
@@ -117,7 +123,8 @@ async fn list(
 
     let offset = query.offset.max(0);
     let can_write = viewer.can("user:write");
-    let data = match data_for(&state, &query.q, offset, can_write).await {
+    let (filter, status) = status_filter(&query.status);
+    let data = match data_for(&state, &query.q, offset, can_write, filter, status).await {
         Ok(data) => data,
         Err(err) => return err.into_response(),
     };
@@ -149,7 +156,8 @@ async fn rows(
 
     let offset = query.offset.max(0);
     let can_write = viewer.can("user:write");
-    let data = match data_for(&state, &query.q, offset, can_write).await {
+    let (filter, status) = status_filter(&query.status);
+    let data = match data_for(&state, &query.q, offset, can_write, filter, status).await {
         Ok(data) => data,
         Err(err) => return err.into_response(),
     };
@@ -229,7 +237,8 @@ async fn edit_form(
     )
 }
 
-/// GET /console/users/{id} — modal detail berisi atribut dan role user.
+/// GET /console/users/{id} — modal detail berisi atribut, role, atasan, dan
+/// bawahan user. Hirarki dibaca dari atribut `manager`, bukan tabel khusus.
 async fn detail(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let Some(id) = parse_id(&id) else {
         return not_found();
@@ -244,6 +253,42 @@ async fn detail(State(state): State<AppState>, Path(id): Path<String>) -> Respon
         .map(|roles| roles.into_iter().map(|role| role.name).collect::<Vec<_>>())
         .unwrap_or_default();
 
+    let attributes = attributes::list(&state.pool, id)
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|attr| AttributeView {
+                    key: attr.key,
+                    value: render_value(&attr.value),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    // Atasan: id dari atribut `manager`, nama dari baris user-nya. Kalau user
+    // atasan sudah dihapus, modal tetap tampil tanpa bagian atasan.
+    let mut manager = None;
+    if let Ok(Some(manager_id)) = attributes::manager_of(&state.pool, id).await
+        && let Ok(Some(atasan)) = users::detail(&state.pool, manager_id).await
+    {
+        manager = Some(PersonView {
+            id: manager_id.to_string(),
+            name: display_or_email(&atasan.display_name, &atasan.email),
+        });
+    }
+
+    let reports = attributes::direct_reports(&state.pool, id)
+        .await
+        .map(|rows| {
+            rows.into_iter()
+                .map(|row| PersonView {
+                    id: row.id.to_string(),
+                    name: display_or_email(&row.display_name, &row.email),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
     render(UserDetailModal {
         detail: UserDetailFields {
             email: user.email,
@@ -253,8 +298,29 @@ async fn detail(State(state): State<AppState>, Path(id): Path<String>) -> Respon
             token_version: user.token_version,
             created_at: format_time(user.created_at),
             role_names,
+            attributes,
+            manager,
+            reports,
         },
     })
+}
+
+/// Nama untuk daftar orang: display name kalau ada, kalau kosong email.
+fn display_or_email(display_name: &str, email: &str) -> String {
+    if display_name.trim().is_empty() {
+        email.to_string()
+    } else {
+        display_name.to_string()
+    }
+}
+
+/// Nilai atribut untuk layar: string tampil apa adanya, sisanya JSON ringkas.
+fn render_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "null".to_string(),
+        lain => serde_json::to_string(lain).unwrap_or_else(|_| "…".to_string()),
+    }
 }
 
 /// POST /console/users — buat user lewat form biasa lalu kembali ke daftar.
@@ -405,31 +471,45 @@ async fn viewer(state: &AppState, session: &ConsoleSession) -> Result<Viewer, Bo
     }
 }
 
+/// Normalisasi filter status dari query: nilai dikenal dikembalikan apa adanya
+/// (untuk query database dan untuk template), nilai asing menjadi "semua".
+fn status_filter(raw: &str) -> (Option<UserStatus>, String) {
+    match raw.trim() {
+        "active" => (Some(UserStatus::Active), "active".to_string()),
+        "disabled" => (Some(UserStatus::Disabled), "disabled".to_string()),
+        "pending" => (Some(UserStatus::Pending), "pending".to_string()),
+        _ => (None, String::new()),
+    }
+}
+
 /// Satu halaman data user: baris, filter, dan angka untuk pager.
 async fn data_for(
     state: &AppState,
     q: &str,
     offset: i64,
     can_write: bool,
+    filter_status: Option<UserStatus>,
+    status: String,
 ) -> Result<UsersData, AppError> {
     let filter = Some(q);
-    let rows = users::list_rows(&state.pool, filter, PAGE_SIZE, offset).await?;
-    let total = users::count(&state.pool, filter).await?;
+    let rows = users::list_rows(&state.pool, filter, PAGE_SIZE, offset, filter_status).await?;
+    let total = users::count(&state.pool, filter, filter_status).await?;
 
     // Bedakan "katalog kosong" dari "filter tidak menemukan apa pun". Query
     // kedua hanya dijalankan saat halaman kosong, jadi tidak membebani kasus
     // normal.
     let any_user = if total > 0 {
         true
-    } else if q.trim().is_empty() {
+    } else if q.trim().is_empty() && status.is_empty() {
         false
     } else {
-        users::count(&state.pool, None).await? > 0
+        users::count(&state.pool, None, None).await? > 0
     };
 
     Ok(UsersData {
         rows: rows.into_iter().map(row_view).collect(),
         q: q.to_string(),
+        status,
         limit: PAGE_SIZE,
         offset,
         total,

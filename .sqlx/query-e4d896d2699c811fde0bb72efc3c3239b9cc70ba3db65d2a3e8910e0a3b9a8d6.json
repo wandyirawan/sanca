@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM user_attributes\n        WHERE user_id = $1\n          AND key = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e4d896d2699c811fde0bb72efc3c3239b9cc70ba3db65d2a3e8910e0a3b9a8d6"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, email::text AS \"email!\", display_name,\n               status AS \"status: UserStatus\", is_superadmin, token_version,\n               created_at, updated_at\n        FROM users\n        WHERE $1::text IS NULL\n           OR email::text ILIKE $1\n           OR display_name ILIKE $1\n        ORDER BY email\n        LIMIT $2 OFFSET $3\n        ",
+  "query": "\n        SELECT id, email::text AS \"email!\", password_hash, pepper_version,\n               status AS \"status: UserStatus\", is_superadmin, token_version\n        FROM users\n        WHERE id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -22,17 +22,28 @@
       },
       {
         "ordinal": 2,
-        "name": "display_name",
+        "name": "password_hash",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "users",
-            "name": "display_name"
+            "name": "password_hash"
           }
         }
       },
       {
         "ordinal": 3,
+        "name": "pepper_version",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "pepper_version"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "status: UserStatus",
         "type_info": {
           "Custom": {
@@ -54,7 +65,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "is_superadmin",
         "type_info": "Bool",
         "origin": {
@@ -65,7 +76,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "token_version",
         "type_info": "Int4",
         "origin": {
@@ -74,35 +85,11 @@
             "name": "token_version"
           }
         }
-      },
-      {
-        "ordinal": 6,
-        "name": "created_at",
-        "type_info": "Timestamptz",
-        "origin": {
-          "Table": {
-            "table": "users",
-            "name": "created_at"
-          }
-        }
-      },
-      {
-        "ordinal": 7,
-        "name": "updated_at",
-        "type_info": "Timestamptz",
-        "origin": {
-          "Table": {
-            "table": "users",
-            "name": "updated_at"
-          }
-        }
       }
     ],
     "parameters": {
       "Left": [
-        "Text",
-        "Int8",
-        "Int8"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -112,9 +99,8 @@
       false,
       false,
       false,
-      false,
       false
     ]
   },
-  "hash": "1e1ac881301dd93214761e794e6682a694873271278fba7275e0cd401a494184"
+  "hash": "606bf9b8108e15e3e57fd490e45e8fa807be6b37bf9028efc365afae17b9c071"
 }

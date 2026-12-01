@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO users (id, email, password_hash, pepper_version, display_name, is_superadmin)\n        VALUES ($1, $2, $3, $4, $5, $6)\n        RETURNING id, email::text AS \"email!\", password_hash,\n                  status AS \"status: UserStatus\", is_superadmin, token_version\n        ",
+  "query": "\n        SELECT u.id, u.email::text AS \"email!\", u.display_name,\n               u.status AS \"status: UserStatus\", u.is_superadmin,\n               (SELECT count(*) FROM user_roles ur WHERE ur.user_id = u.id)\n                   AS \"role_count!\"\n        FROM users u\n        WHERE ($1::text IS NULL\n           OR u.email::text ILIKE $1\n           OR u.display_name ILIKE $1)\n          AND ($4::user_status IS NULL OR u.status = $4)\n        ORDER BY u.email\n        LIMIT $2 OFFSET $3\n        ",
   "describe": {
     "columns": [
       {
@@ -22,12 +22,12 @@
       },
       {
         "ordinal": 2,
-        "name": "password_hash",
+        "name": "display_name",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "users",
-            "name": "password_hash"
+            "name": "display_name"
           }
         }
       },
@@ -66,29 +66,28 @@
       },
       {
         "ordinal": 5,
-        "name": "token_version",
-        "type_info": "Int4",
-        "origin": {
-          "Table": {
-            "table": "users",
-            "name": "token_version"
-          }
-        }
+        "name": "role_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
+        "Text",
+        "Int8",
+        "Int8",
         {
           "Custom": {
-            "name": "citext",
-            "kind": "Simple"
+            "name": "user_status",
+            "kind": {
+              "Enum": [
+                "active",
+                "disabled",
+                "pending"
+              ]
+            }
           }
-        },
-        "Text",
-        "Int2",
-        "Text",
-        "Bool"
+        }
       ]
     },
     "nullable": [
@@ -97,8 +96,8 @@
       false,
       false,
       false,
-      false
+      null
     ]
   },
-  "hash": "14cdf3426bbe1dc53831ed9a04bb54d118979c216f047f5a6a97a701be10ad82"
+  "hash": "91496df89b8c8c8f707ca5689bf8a088738317d0b246d7a93684ac38a50771cf"
 }

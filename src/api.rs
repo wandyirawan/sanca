@@ -1,11 +1,14 @@
 pub mod auth;
 pub mod console;
+pub mod discovery;
+pub mod end_session;
 pub mod health;
 pub mod jwks;
 pub mod me;
 pub mod oauth_authorize;
 pub mod rbac;
 pub mod token;
+pub mod userinfo;
 pub mod users;
 
 use axum::Router;
@@ -20,6 +23,9 @@ use crate::state::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(health::router())
+        .merge(discovery::router())
+        .merge(end_session::router())
+        .merge(userinfo::router())
         .merge(jwks::router())
         .merge(auth::router())
         .merge(me::router())

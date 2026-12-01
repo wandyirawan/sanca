@@ -159,12 +159,15 @@ async fn console_session(pool: &PgPool, user_id: Uuid, app_id: Uuid) -> Uuid {
     let expires_at = OffsetDateTime::now_utc() + time::Duration::hours(1);
     sessions::insert(
         pool,
-        user_id,
-        app_id,
-        &format!("console-refresh-{}", Uuid::now_v7()),
-        expires_at,
-        "uji",
-        None,
+        &sanca::db::sessions::NewSession {
+            user_id,
+            app_id,
+            refresh_hash: &format!("console-refresh-{}", Uuid::now_v7()),
+            expires_at,
+            user_agent: "uji",
+            ip: None,
+            sso_id: None,
+        },
     )
     .await
     .expect("gagal membuat sesi console fixture")
@@ -192,6 +195,8 @@ async fn issue_code(
         scope,
         code_challenge: challenge,
         challenge_method: challenge.map(|_| oauth::PKCE_METHOD_S256),
+        sso_id: None,
+        nonce: None,
     };
     oauth::issue_code(pool, &grant)
         .await

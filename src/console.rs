@@ -32,14 +32,15 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::auth::jwt::{Claims, sign_access, verify_access};
+use crate::auth::jwt::{Claims, verify_access};
 use crate::auth::password::verify_password;
 use crate::console::helpers::hash_refresh_token;
 use crate::console::views::{DashboardPage, ErrorPage, LoginPage};
 use crate::db::apps as db_apps;
+use crate::db::sessions;
 use crate::db::users as db_users;
 use crate::db::users::UserStatus;
-use crate::db::{rbac as db_rbac, sessions};
+use crate::domain::sso;
 use crate::error::AppError;
 use crate::middleware::csrf;
 use crate::middleware::ratelimit::{PeerAddr, client_ip};
@@ -63,6 +64,7 @@ const REFRESH_BYTES: usize = 32;
 /// Hapus cookie sesi. Nilainya statis supaya tidak ada yang perlu di-escape.
 const CLEAR_ACCESS: &str = "sanca_access=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax";
 const CLEAR_REFRESH: &str = "sanca_refresh=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax";
+const CLEAR_SSO: &str = "sanca_sso=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax";
 
 /// Identitas hasil verifikasi cookie, ditempel `session_gate` ke extensions.
 #[derive(Debug, Clone)]
@@ -133,14 +135,35 @@ pub async fn session_gate(
         .get(header::COOKIE)
         .and_then(|value| value.to_str().ok());
 
-    let token = helpers::cookie_value(cookie_header, ACCESS_COOKIE).unwrap_or_default();
-    let claims = if token.is_empty() {
-        None
-    } else {
-        verify_access(&state.config, &state.signing, token, CONSOLE_APP).ok()
-    };
+    // 1. Cookie access masih sah: jalur cepat tanpa database.
+    let access = helpers::cookie_value(cookie_header, ACCESS_COOKIE).unwrap_or_default();
+    let mut bearer = verify_access(&state.config, &state.signing, access, CONSOLE_APP)
+        .ok()
+        .map(|claims| (access.to_string(), claims));
 
-    let Some(claims) = claims else {
+    // 2. Cookie SSO: login sekali, masuk ke semua app tanpa password ulang.
+    //    Token SSO ditukar menjadi access token core di sini, jadi penegakan
+    //    registry di bawah tidak tahu bedanya dengan login baru.
+    if bearer.is_none() {
+        let raw = helpers::cookie_value(cookie_header, sso::SSO_COOKIE).unwrap_or_default();
+        if !raw.is_empty() {
+            // Gagal resume (SSO kedaluwarsa, dicabut, atau user nonaktif)
+            // bukan error: jatuh ke percabangan tanpa sesi di bawah.
+            if let Ok((sso_session, user)) = sso::resume(&state, raw).await
+                && let Ok((fresh, claims)) =
+                    sso::issue_core_access(&state, &user, sso_session.id).await
+            {
+                bearer = Some((fresh, claims));
+            }
+        }
+    }
+
+    let Some((token, claims)) = bearer else {
+        // `prompt=none` tidak boleh dialihkan ke halaman login: spec OIDC
+        // mewajibkan jawaban berupa redirect error ke client.
+        if is_authorize && request.method() == Method::GET && has_prompt_none(request.uri()) {
+            return prompt_none_rejected(&state, request.uri()).await;
+        }
         // Hanya GET yang membawa `next`: body POST tidak bisa diputar ulang
         // lewat redirect, jadi permintaan consent yang belum login cukup
         // dikembalikan ke form login.
@@ -164,6 +187,60 @@ pub async fn session_gate(
     request.extensions_mut().insert(ConsoleSession { claims });
 
     next.run(request).await
+}
+
+/// Apakah query URI meminta `prompt=none` (mode diam OIDC).
+fn has_prompt_none(uri: &axum::http::Uri) -> bool {
+    uri.query().is_some_and(|query| {
+        query.split('&').any(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            key == "prompt" && crate::domain::oauth::decode_component(value) == "none"
+        })
+    })
+}
+
+/// Jawaban `prompt=none` tanpa sesi: redirect `login_required` ke client.
+///
+/// `redirect_uri` dipakai hanya kalau `client_id` dikenal DAN URI-nya terdaftar
+/// persis; selain itu dijawab 400 supaya URI asing tidak jadi kendaraan error.
+async fn prompt_none_rejected(state: &AppState, uri: &axum::http::Uri) -> Response {
+    let mut client_id = String::new();
+    let mut redirect_uri = String::new();
+    let mut error_state = String::new();
+    if let Some(query) = uri.query() {
+        for pair in query.split('&') {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let value = crate::domain::oauth::decode_component(value);
+            match key {
+                "client_id" => client_id = value,
+                "redirect_uri" => redirect_uri = value,
+                "state" => error_state = value,
+                _ => {}
+            }
+        }
+    }
+
+    let Some(target) =
+        crate::domain::oauth::validated_error_target(&state.pool, &client_id, &redirect_uri).await
+    else {
+        let page = ErrorPage {
+            title: "Permintaan otorisasi ditolak",
+            message: "Sesi berakhir dan permintaan diam tidak bisa dilanjutkan. \
+                      Buka aplikasi sekali lagi untuk masuk."
+                .to_string(),
+        };
+        return match page.render() {
+            Ok(body) => (StatusCode::BAD_REQUEST, Html(body)).into_response(),
+            Err(_) => AppError::Internal.into_response(),
+        };
+    };
+
+    let mut params = vec![("error", "login_required")];
+    if !error_state.is_empty() {
+        params.push(("state", error_state.as_str()));
+    }
+    let target = crate::domain::oauth::append_query(&target, &params);
+    Redirect::to(&target).into_response()
 }
 
 /// Query halaman login: hanya tujuan setelah berhasil masuk.
@@ -255,16 +332,28 @@ async fn login_submit(
         .secure(secure)
         .max_age(time::Duration::seconds(issued.refresh_ttl))
         .build();
+    // Cookie SSO: inilah yang membuat login ini berlaku ke semua app. Umurnya
+    // mengikuti refresh TTL supaya sesi sentral selama sesi console-nya.
+    let sso = Cookie::build((sso::SSO_COOKIE, issued.sso_token))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .secure(secure)
+        .max_age(time::Duration::seconds(issued.refresh_ttl))
+        .build();
 
     // Kembali ke tujuan semula kalau ada (mis. halaman consent OAuth), selain
     // itu ke dashboard. `safe_next` memastikan tujuannya tetap path lokal.
     let target = safe_next(&form.next).unwrap_or_else(|| "/console".to_string());
 
     // Cookie CSRF ikut dipertahankan supaya form berikutnya (logout) tetap sah.
-    (jar.add(access).add(refresh), Redirect::to(&target)).into_response()
+    (jar.add(access).add(refresh).add(sso), Redirect::to(&target)).into_response()
 }
 
-/// POST /console/logout — cabut sesi lalu buang kedua cookie.
+/// POST /console/logout — cabut sesi console DAN sesi SSO.
+///
+/// Mencabut SSO berarti logout sentral: semua sesi per-app yang lahir dari
+/// login ini ikut mati lewat cascade + pencabutan eksplisit.
 async fn logout(
     State(state): State<AppState>,
     jar: CookieJar,
@@ -287,6 +376,23 @@ async fn logout(
             Ok(None) => {}
             Err(err) => tracing::warn!(error = %err, "gagal mencari sesi console"),
         }
+    }
+
+    let sso_user = sso::end_session(
+        &state,
+        jar.get(sso::SSO_COOKIE).map(|cookie| cookie.value()),
+    )
+    .await;
+    if let Some(user_id) = sso_user {
+        let event = crate::domain::audit::Event::new(
+            "core",
+            "auth.logout",
+            crate::domain::audit::ActorType::User,
+        )
+        .actor(Some(user_id))
+        .request("POST", "/console/logout", &HeaderMap::new())
+        .status(303);
+        crate::domain::audit::record(&state.pool, event);
     }
 
     let mut response = Redirect::to("/console/login").into_response();
@@ -357,14 +463,16 @@ async fn dashboard(
 struct IssuedSession {
     access_token: String,
     refresh_token: String,
+    sso_token: String,
     access_ttl: i64,
     refresh_ttl: i64,
 }
 
-/// Verifikasi kredensial lalu terbitkan sesi + access token untuk app `core`.
+/// Verifikasi kredensial lalu terbitkan sesi console + sesi SSO + access token.
 ///
-/// `None` berarti ditolak; pemanggil yang mencatat kegagalan supaya aturan rate
-/// limit tetap di satu tempat.
+/// Sesi SSO adalah induk yang membuat login ini berlaku ke semua app: cookie
+/// `sanca_sso` dipakai `session_gate` untuk masuk tanpa password ulang, dan
+/// dihapus `end_session` bersama semua sesi turunannya.
 async fn issue_console_session(
     state: &AppState,
     form: &LoginForm,
@@ -402,54 +510,37 @@ async fn issue_console_session(
     let expires_at =
         OffsetDateTime::now_utc() + time::Duration::seconds(app.refresh_ttl_secs as i64);
 
+    let (sso_id, sso_token) =
+        sso::create(state, user.id, app.refresh_ttl_secs as i64, &user_agent, ip)
+            .await
+            .ok()?;
+
     let session_id = sessions::insert(
         &state.pool,
-        user.id,
-        app.id,
-        &refresh_hash,
-        expires_at,
-        &user_agent,
-        ip,
+        &sessions::NewSession {
+            user_id: user.id,
+            app_id: app.id,
+            refresh_hash: &refresh_hash,
+            expires_at,
+            user_agent: &user_agent,
+            ip,
+            sso_id: Some(sso_id),
+        },
     )
     .await
     .ok()?;
 
-    let role = db_rbac::resolve_roles(&state.pool, user.id, app.id)
-        .await
-        .ok()?;
-    let scope = db_rbac::resolve_scope(&state.pool, user.id, app.id)
-        .await
-        .ok()?;
-
-    let now = OffsetDateTime::now_utc().unix_timestamp();
+    // Perhitungan role/scope terpusat di domain supaya login console dan
+    // pertukaran SSO tidak pernah berbeda.
     let access_ttl = app.access_ttl_secs as i64;
-
-    let claims = Claims {
-        iss: state.config.iam_public_url.clone(),
-        sub: user.id.to_string(),
-        aud: app.slug.clone(),
-        azp: app.id.to_string(),
-        sid: session_id.to_string(),
-        typ: "user".to_string(),
-        role,
-        scope,
-        tv: user.token_version,
-        jti: Uuid::now_v7().to_string(),
-        iat: now,
-        exp: now + access_ttl,
-    };
-
-    let access_token = match sign_access(&state.signing, &claims) {
-        Ok(token) => token,
-        Err(err) => {
-            tracing::error!(error = %err, "gagal menandatangani access token console");
-            return None;
-        }
-    };
+    let (access_token, _) = sso::issue_core_access(state, &user, session_id)
+        .await
+        .ok()?;
 
     Some(IssuedSession {
         access_token,
         refresh_token,
+        sso_token,
         access_ttl,
         refresh_ttl: app.refresh_ttl_secs as i64,
     })
@@ -547,7 +638,7 @@ fn redirect_to_login(next: Option<&str>, clear_cookies: bool, secure: bool) -> R
 /// konsisten di semua browser yang ketat soal atribut cookie.
 fn clear_session_cookies(response: &mut Response, secure: bool) {
     let suffix = if secure { "; Secure" } else { "" };
-    for value in [CLEAR_ACCESS, CLEAR_REFRESH] {
+    for value in [CLEAR_ACCESS, CLEAR_REFRESH, CLEAR_SSO] {
         let line = format!("{value}{suffix}");
         if let Ok(header) = header::HeaderValue::from_str(&line) {
             response.headers_mut().append(header::SET_COOKIE, header);

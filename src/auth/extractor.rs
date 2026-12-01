@@ -99,6 +99,42 @@ pub async fn authenticate(
     Ok(Authenticated { claims, app })
 }
 
+/// Verifikasi token terhadap app mana pun yang masih aktif.
+///
+/// `aud` dibaca dulu tanpa verifikasi hanya untuk menemukan app-nya; keputusan
+/// tetap di `verify_access` (tanda tangan, `iss`, `aud`, `exp` diperiksa penuh
+/// di sana). App yang tidak dikenal atau nonaktif ditolak 401.
+pub async fn authenticate_any(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Authenticated, AppError> {
+    let token = bearer_token(headers)?;
+    let aud = unverified_aud(token).ok_or(AppError::Unauthorized)?;
+
+    let app = apps::by_slug(&state.pool, &aud)
+        .await?
+        .filter(|app| app.is_active)
+        .ok_or(AppError::Unauthorized)?;
+
+    let claims = verify_access(&state.config, &state.signing, token, &app.slug)
+        .map_err(|_| AppError::Unauthorized)?;
+
+    Ok(Authenticated { claims, app })
+}
+
+/// Baca klaim `aud` tanpa memverifikasi tanda tangan.
+///
+/// Hasilnya hanya dipakai untuk menemukan app tujuan; tidak pernah dipercaya
+/// sebagai identitas sebelum `verify_access` lolos.
+fn unverified_aud(token: &str) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    json.get("aud")?.as_str().map(str::to_string)
+}
+
 /// Ambil token dari `Authorization: Bearer ***
 fn bearer_token(headers: &HeaderMap) -> Result<&str, AppError> {
     headers

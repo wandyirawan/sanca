@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, email::text AS \"email!\", password_hash,\n               status AS \"status: UserStatus\", is_superadmin, token_version\n        FROM users\n        WHERE email = $1::citext\n        ",
+  "query": "\n        INSERT INTO users (id, email, password_hash, pepper_version, display_name, is_superadmin, status)\n        VALUES ($1, $2, $3, $4, $5, $6, $7)\n        RETURNING id, email::text AS \"email!\", password_hash, pepper_version,\n                  status AS \"status: UserStatus\", is_superadmin, token_version\n        ",
   "describe": {
     "columns": [
       {
@@ -33,6 +33,17 @@
       },
       {
         "ordinal": 3,
+        "name": "pepper_version",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "pepper_version"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "status: UserStatus",
         "type_info": {
           "Custom": {
@@ -54,7 +65,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "is_superadmin",
         "type_info": "Bool",
         "origin": {
@@ -65,7 +76,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "token_version",
         "type_info": "Int4",
         "origin": {
@@ -78,10 +89,27 @@
     ],
     "parameters": {
       "Left": [
+        "Uuid",
         {
           "Custom": {
             "name": "citext",
             "kind": "Simple"
+          }
+        },
+        "Text",
+        "Int2",
+        "Text",
+        "Bool",
+        {
+          "Custom": {
+            "name": "user_status",
+            "kind": {
+              "Enum": [
+                "active",
+                "disabled",
+                "pending"
+              ]
+            }
           }
         }
       ]
@@ -92,8 +120,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "8c4e5c84ba3d93c94083441f1beb4a0655a491c9b49f49f4e0b5152d97d9d5bc"
+  "hash": "164ad5c1b44c0c77bc5ea947ad8004d119f85dedf576fc5d33a53d835039f416"
 }

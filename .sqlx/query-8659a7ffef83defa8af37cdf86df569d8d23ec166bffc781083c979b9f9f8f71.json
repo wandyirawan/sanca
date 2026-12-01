@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO apps (id, slug, name, kind, description)\n        VALUES ($1, $2, $3, $4, $5)\n        RETURNING id, slug, name, description, kind AS \"kind: AppKind\",\n                  is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris\n        ",
+  "query": "\n        SELECT id, slug, name, description, kind AS \"kind: AppKind\",\n               is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris,\n               post_logout_redirect_uris\n        FROM apps\n        ORDER BY slug\n        LIMIT $1 OFFSET $2\n        ",
   "describe": {
     "columns": [
       {
@@ -113,27 +113,23 @@
             "name": "redirect_uris"
           }
         }
+      },
+      {
+        "ordinal": 9,
+        "name": "post_logout_redirect_uris",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "apps",
+            "name": "post_logout_redirect_uris"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Text",
-        "Text",
-        {
-          "Custom": {
-            "name": "app_kind",
-            "kind": {
-              "Enum": [
-                "web",
-                "spa",
-                "service",
-                "cli"
-              ]
-            }
-          }
-        },
-        "Text"
+        "Int8",
+        "Int8"
       ]
     },
     "nullable": [
@@ -145,8 +141,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "5cbdf8dd695c7aa4e598219c4c791bc61a69dc5abaf9c47b42b99012ee84651b"
+  "hash": "8659a7ffef83defa8af37cdf86df569d8d23ec166bffc781083c979b9f9f8f71"
 }

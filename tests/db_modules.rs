@@ -87,12 +87,15 @@ async fn sessions_insert_lookup_dan_revoke(pool: PgPool) {
 
     let id = sessions::insert(
         &pool,
-        user_id,
-        app_id,
-        "hash-refresh-1",
-        kedaluwarsa,
-        "uji-agent/1.0",
-        Some("127.0.0.1"),
+        &sessions::NewSession {
+            user_id,
+            app_id,
+            refresh_hash: "hash-refresh-1",
+            expires_at: kedaluwarsa,
+            user_agent: "uji-agent/1.0",
+            ip: Some("127.0.0.1"),
+            sso_id: None,
+        },
     )
     .await
     .expect("insert sesi gagal");
@@ -119,12 +122,15 @@ async fn sessions_insert_lookup_dan_revoke(pool: PgPool) {
     // Sesi yang lewat masa berlaku juga tidak boleh dikembalikan, walau belum dicabut.
     sessions::insert(
         &pool,
-        user_id,
-        app_id,
-        "hash-refresh-kedaluwarsa",
-        OffsetDateTime::now_utc() - time::Duration::minutes(1),
-        "uji-agent/1.0",
-        None,
+        &sessions::NewSession {
+            user_id,
+            app_id,
+            refresh_hash: "hash-refresh-kedaluwarsa",
+            expires_at: OffsetDateTime::now_utc() - time::Duration::minutes(1),
+            user_agent: "uji-agent/1.0",
+            ip: None,
+            sso_id: None,
+        },
     )
     .await
     .expect("insert sesi kedaluwarsa gagal");
@@ -140,12 +146,15 @@ async fn sessions_insert_lookup_dan_revoke(pool: PgPool) {
     // revoke_all_for_user_app menyapu semua sesi hidup user di app itu.
     let kedua = sessions::insert(
         &pool,
-        user_id,
-        app_id,
-        "hash-refresh-2",
-        kedaluwarsa,
-        "uji-agent/1.0",
-        None,
+        &sessions::NewSession {
+            user_id,
+            app_id,
+            refresh_hash: "hash-refresh-2",
+            expires_at: kedaluwarsa,
+            user_agent: "uji-agent/1.0",
+            ip: None,
+            sso_id: None,
+        },
     )
     .await
     .expect("insert sesi kedua gagal");

@@ -47,6 +47,12 @@ pub fn build_app(state: AppState) -> Router {
             state.clone(),
             crate::middleware::audit::audit,
         ))
+        // Baris log per request: di dalam session_gate (request id sudah ada di
+        // header) tetapi di luar audit+enforce supaya penolakan awal dan
+        // kegagalan handler ikut tercatat status dan latensinya.
+        .layer(axum::middleware::from_fn(
+            crate::middleware::log::log_request,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::console::session_gate,
@@ -86,8 +92,39 @@ pub async fn run(cli: Cli) -> anyhow::Result<()> {
         listener,
         build_app(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown_signal())
     .await?;
     Ok(())
+}
+
+/// Tunggu Ctrl-C atau SIGTERM, lalu biarkan axum menghabiskan koneksi aktif.
+///
+/// Tanpa ini, `docker stop` atau Ctrl-C memutus request yang sedang berjalan
+/// di tengah jalan; dengan ini, proses berhenti dengan rapi seperti Mangosteen.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("gagal memasang handler Ctrl-C");
+    };
+
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("gagal memasang handler SIGTERM");
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = terminate.recv() => {},
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        ctrl_c.await;
+    }
+
+    tracing::info!("sinyal berhenti diterima, menghabiskan koneksi aktif");
 }
 
 /// Siapkan pool database dan signing key dari config yang sudah dibaca.

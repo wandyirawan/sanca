@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT count(*) AS \"total!\"\n        FROM users u\n        WHERE ($1::text IS NULL\n           OR u.email::text ILIKE $1\n           OR u.display_name ILIKE $1)\n          AND ($2::user_status IS NULL OR u.status = $2)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        {
+          "Custom": {
+            "name": "user_status",
+            "kind": {
+              "Enum": [
+                "active",
+                "disabled",
+                "pending"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "005096064bb30462ac84e2d5d7e91afe1ea2f50c02ae6fb588e66e3d79ee8ae8"
+}

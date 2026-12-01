@@ -39,6 +39,43 @@
         {% endif %}
       </dd>
 
+      <dt class="opacity-60">Atasan</dt>
+      <dd>
+        {% if let Some(atasan) = detail.manager %}
+        <a class="link link-hover" href="/console/users"
+           hx-get="/console/users/{{ atasan.id }}" hx-target="#modal-slot" hx-swap="innerHTML">{{ atasan.name }}</a>
+        {% else %}
+        <span class="opacity-60">—</span>
+        {% endif %}
+      </dd>
+
+      <dt class="opacity-60">Bawahan</dt>
+      <dd>
+        {% if detail.reports.is_empty() %}
+        <span class="opacity-60">tidak ada</span>
+        {% else %}
+        <span class="flex flex-wrap gap-1">
+          {% for orang in detail.reports %}
+          <span class="badge badge-ghost badge-sm">{{ orang.name }}</span>
+          {% endfor %}
+        </span>
+        {% endif %}
+      </dd>
+
+      <dt class="opacity-60">Atribut</dt>
+      <dd>
+        {% if detail.attributes.is_empty() %}
+        <span class="opacity-60">belum ada atribut</span>
+        {% else %}
+        <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+          {% for attr in detail.attributes %}
+          <dt class="font-mono text-xs opacity-60">{{ attr.key }}</dt>
+          <dd class="font-mono text-xs break-all">{{ attr.value }}</dd>
+          {% endfor %}
+        </dl>
+        {% endif %}
+      </dd>
+
       <dt class="opacity-60">Versi token</dt>
       <dd class="font-mono text-xs">{{ detail.token_version }}</dd>
 

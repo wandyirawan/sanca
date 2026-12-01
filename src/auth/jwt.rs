@@ -68,6 +68,35 @@ pub fn sign_access(keys: &KeySet, claims: &Claims) -> Result<String, JwtError> {
     encode(&header, claims, encoding_key).map_err(|_| JwtError::Invalid)
 }
 
+/// Klaim id_token OIDC: bukti *kapan dan sebagai siapa* user login di app ini.
+///
+/// Sengaja ramping: tanpa `role`/`scope` (itu wilayah access token) dan tanpa
+/// PII selain `sub`. Profil lengkap diambil lewat `/userinfo`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IdClaims {
+    pub iss: String,
+    pub sub: String,
+    /// Slug app tujuan; id_token hanya berlaku di app yang memintanya.
+    pub aud: String,
+    pub exp: i64,
+    pub iat: i64,
+    /// Waktu login (dibuatnya sesi SSO), detik epoch.
+    pub auth_time: i64,
+    /// Gema nilai client; hanya ada kalau client mengirim `nonce`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+}
+
+/// Tandatangani id_token dengan key dan header yang sama seperti access token.
+pub fn sign_id_token(keys: &KeySet, claims: &IdClaims) -> Result<String, JwtError> {
+    let key = keys.signing_key();
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some(key.kid.clone());
+
+    let (encoding_key, _) = key.key_pair();
+    encode(&header, claims, encoding_key).map_err(|_| JwtError::Invalid)
+}
+
 /// Verifikasi access token untuk satu app (`expected_aud` = `app.slug`).
 ///
 /// `iss` wajib sama dengan `IAM_PUBLIC_URL`, `aud` wajib sama dengan app yang

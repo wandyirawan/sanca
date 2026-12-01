@@ -19,6 +19,7 @@ pub struct User {
     pub id: Uuid,
     pub email: String,
     pub password_hash: String,
+    pub pepper_version: i16,
     pub status: UserStatus,
     pub is_superadmin: bool,
     pub token_version: i32,
@@ -38,7 +39,7 @@ pub struct UserDetail {
     pub updated_at: OffsetDateTime,
 }
 
-/// Simpan user baru dengan default aman: bukan superadmin, pepper versi 1.
+/// Simpan user baru yang langsung aktif: bukan superadmin, pepper versi 1.
 pub async fn insert(
     pool: &PgPool,
     email: &str,
@@ -52,14 +53,17 @@ pub async fn insert(
         display_name,
         false,
         crate::config::DEFAULT_PEPPER_VERSION,
+        UserStatus::Active,
     )
     .await
 }
 
-/// Simpan user baru sekaligus menentukan status superadmin dan versi pepper.
+/// Simpan user baru sekaligus menentukan status superadmin, versi pepper, dan
+/// status akun.
 ///
-/// Dipakai subcommand `sanca user create`; parameter eksplisit supaya jalur
-/// pembuatan admin tidak perlu UPDATE susulan yang bisa lupa dijalankan.
+/// Status eksplisit karena registrasi publik lahir `pending` (menunggu
+/// persetujuan admin), sementara jalur admin/CLI lahir `active`. Tanpa
+/// parameter ini, satu jalur bisa lupa menunda aktivasi.
 pub async fn insert_with_flags<'e, E>(
     executor: E,
     email: &str,
@@ -67,6 +71,7 @@ pub async fn insert_with_flags<'e, E>(
     display_name: &str,
     is_superadmin: bool,
     pepper_version: i16,
+    status: UserStatus,
 ) -> Result<User, sqlx::Error>
 where
     E: sqlx::PgExecutor<'e>,
@@ -74,9 +79,9 @@ where
     sqlx::query_as!(
         User,
         r#"
-        INSERT INTO users (id, email, password_hash, pepper_version, display_name, is_superadmin)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        RETURNING id, email::text AS "email!", password_hash,
+        INSERT INTO users (id, email, password_hash, pepper_version, display_name, is_superadmin, status)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING id, email::text AS "email!", password_hash, pepper_version,
                   status AS "status: UserStatus", is_superadmin, token_version
         "#,
         Uuid::now_v7(),
@@ -85,6 +90,7 @@ where
         pepper_version,
         display_name,
         is_superadmin,
+        status as UserStatus,
     )
     .fetch_one(executor)
     .await
@@ -96,7 +102,7 @@ pub async fn by_id(pool: &PgPool, id: Uuid) -> Result<Option<User>, sqlx::Error>
     sqlx::query_as!(
         User,
         r#"
-        SELECT id, email::text AS "email!", password_hash,
+        SELECT id, email::text AS "email!", password_hash, pepper_version,
                status AS "status: UserStatus", is_superadmin, token_version
         FROM users
         WHERE id = $1
@@ -112,7 +118,7 @@ pub async fn by_email(pool: &PgPool, email: &str) -> Result<Option<User>, sqlx::
     sqlx::query_as!(
         User,
         r#"
-        SELECT id, email::text AS "email!", password_hash,
+        SELECT id, email::text AS "email!", password_hash, pepper_version,
                status AS "status: UserStatus", is_superadmin, token_version
         FROM users
         WHERE email = $1::citext
@@ -140,15 +146,17 @@ pub async fn detail(pool: &PgPool, id: Uuid) -> Result<Option<UserDetail>, sqlx:
     .await
 }
 
-/// Daftar user terurut email, dengan filter bebas pada email atau display_name.
+/// Daftar user terurut email, dengan filter bebas pada email atau display_name
+/// plus filter status untuk antrean persetujuan (`?status=pending`).
 ///
 /// `q` kosong atau berisi spasi saja diperlakukan sebagai tanpa filter, supaya
-/// klien tidak perlu tahu aturan itu.
+/// klien tidak perlu tahu aturan itu. `status` yang `None` berarti semua status.
 pub async fn list(
     pool: &PgPool,
     q: Option<&str>,
     limit: i64,
     offset: i64,
+    status: Option<UserStatus>,
 ) -> Result<Vec<UserDetail>, sqlx::Error> {
     let pattern = q
         .map(str::trim)
@@ -162,15 +170,17 @@ pub async fn list(
                status AS "status: UserStatus", is_superadmin, token_version,
                created_at, updated_at
         FROM users
-        WHERE $1::text IS NULL
+        WHERE ($1::text IS NULL
            OR email::text ILIKE $1
-           OR display_name ILIKE $1
+           OR display_name ILIKE $1)
+          AND ($4::user_status IS NULL OR status = $4)
         ORDER BY email
         LIMIT $2 OFFSET $3
         "#,
         pattern,
         limit,
         offset,
+        status as Option<UserStatus>,
     )
     .fetch_all(pool)
     .await
@@ -270,6 +280,7 @@ pub async fn list_rows(
     q: Option<&str>,
     limit: i64,
     offset: i64,
+    status: Option<UserStatus>,
 ) -> Result<Vec<UserRow>, sqlx::Error> {
     let pattern = q
         .map(str::trim)
@@ -284,15 +295,17 @@ pub async fn list_rows(
                (SELECT count(*) FROM user_roles ur WHERE ur.user_id = u.id)
                    AS "role_count!"
         FROM users u
-        WHERE $1::text IS NULL
+        WHERE ($1::text IS NULL
            OR u.email::text ILIKE $1
-           OR u.display_name ILIKE $1
+           OR u.display_name ILIKE $1)
+          AND ($4::user_status IS NULL OR u.status = $4)
         ORDER BY u.email
         LIMIT $2 OFFSET $3
         "#,
         pattern,
         limit,
         offset,
+        status as Option<UserStatus>,
     )
     .fetch_all(pool)
     .await
@@ -301,7 +314,11 @@ pub async fn list_rows(
 /// Jumlah user yang cocok dengan filter yang sama seperti `list_rows`.
 ///
 /// Dipisah supaya pager bisa menulis "1-20 dari 57" tanpa mengambil semua baris.
-pub async fn count(pool: &PgPool, q: Option<&str>) -> Result<i64, sqlx::Error> {
+pub async fn count(
+    pool: &PgPool,
+    q: Option<&str>,
+    status: Option<UserStatus>,
+) -> Result<i64, sqlx::Error> {
     let pattern = q
         .map(str::trim)
         .filter(|text| !text.is_empty())
@@ -311,11 +328,13 @@ pub async fn count(pool: &PgPool, q: Option<&str>) -> Result<i64, sqlx::Error> {
         r#"
         SELECT count(*) AS "total!"
         FROM users u
-        WHERE $1::text IS NULL
+        WHERE ($1::text IS NULL
            OR u.email::text ILIKE $1
-           OR u.display_name ILIKE $1
+           OR u.display_name ILIKE $1)
+          AND ($2::user_status IS NULL OR u.status = $2)
         "#,
         pattern,
+        status as Option<UserStatus>,
     )
     .fetch_one(pool)
     .await

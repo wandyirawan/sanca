@@ -8,6 +8,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Satu authorization code yang tersimpan, dalam bentuk hash.
+///
+/// `sso_id` mengingat sesi SSO yang mengesahkan kode ini (untuk `auth_time`
+/// di id_token); `nonce` adalah nilai OIDC yang dikirim client kalau ada.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct OAuthCode {
     pub code_hash: String,
@@ -18,6 +21,8 @@ pub struct OAuthCode {
     pub scope: Vec<String>,
     pub code_challenge: Option<String>,
     pub challenge_method: Option<String>,
+    pub sso_id: Option<Uuid>,
+    pub nonce: Option<String>,
     pub expires_at: OffsetDateTime,
     pub consumed_at: Option<OffsetDateTime>,
 }
@@ -33,6 +38,8 @@ pub struct NewCode<'a> {
     pub scope: &'a [String],
     pub code_challenge: Option<&'a str>,
     pub challenge_method: Option<&'a str>,
+    pub sso_id: Option<Uuid>,
+    pub nonce: Option<&'a str>,
     pub expires_at: OffsetDateTime,
 }
 
@@ -42,9 +49,9 @@ pub async fn insert(pool: &PgPool, code: &NewCode<'_>) -> Result<(), sqlx::Error
         r#"
         INSERT INTO oauth_codes (
             code_hash, app_id, user_id, session_id, redirect_uri, scope,
-            code_challenge, challenge_method, expires_at
+            code_challenge, challenge_method, sso_id, nonce, expires_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         "#,
         code.code_hash,
         code.app_id,
@@ -54,6 +61,8 @@ pub async fn insert(pool: &PgPool, code: &NewCode<'_>) -> Result<(), sqlx::Error
         code.scope,
         code.code_challenge,
         code.challenge_method,
+        code.sso_id,
+        code.nonce,
         code.expires_at,
     )
     .execute(pool)
@@ -70,7 +79,8 @@ pub async fn find_live_by_hash(
         OAuthCode,
         r#"
         SELECT code_hash, app_id, user_id, session_id, redirect_uri, scope,
-               code_challenge, challenge_method, expires_at, consumed_at
+               code_challenge, challenge_method, sso_id, nonce,
+               expires_at, consumed_at
         FROM oauth_codes
         WHERE code_hash = $1
           AND consumed_at IS NULL
@@ -97,7 +107,8 @@ pub async fn consume(pool: &PgPool, code_hash: &str) -> Result<Option<OAuthCode>
           AND consumed_at IS NULL
           AND expires_at > now()
         RETURNING code_hash, app_id, user_id, session_id, redirect_uri, scope,
-                  code_challenge, challenge_method, expires_at, consumed_at
+                  code_challenge, challenge_method, sso_id, nonce,
+                  expires_at, consumed_at
         "#,
         code_hash,
     )

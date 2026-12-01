@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO oauth_consents (user_id, app_id, scope)\n        VALUES ($1, $2, $3)\n        ON CONFLICT (user_id, app_id)\n        DO UPDATE SET scope = (\n            SELECT array_agg(DISTINCT item)\n            FROM unnest(oauth_consents.scope || EXCLUDED.scope) AS item\n        ), granted_at = now()\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3c4a28f235b9017900e75e64a10a13b5af46c1b9189f41ce86995af0dedc7138"
+}

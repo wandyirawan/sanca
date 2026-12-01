@@ -447,6 +447,30 @@ async fn simpan_tanpa_csrf_ditolak_403(pool: PgPool) {
     assert_eq!(permission_count(&pool, target).await, 0);
 }
 
+/// Kosongkan `audit_events` setelah login fixture selesai menulis barisnya.
+///
+/// Login sendiri mencatat `auth.login` lewat task terpisah, jadi tabel belum
+/// tentu kosong tepat setelah `access_token` selesai. Menunggu baris itu
+/// mendarat lalu menghapusnya membuat empty state deterministik tanpa
+/// melonggarkan assertion apa pun.
+async fn kosongkan_audit(pool: &PgPool) {
+    for _ in 0..100 {
+        let jumlah: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events")
+            .fetch_one(pool)
+            .await
+            .expect("hitung audit_events");
+        if jumlah > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    sqlx::query("DELETE FROM audit_events")
+        .execute(pool)
+        .await
+        .expect("kosongkan audit_events");
+}
+
 #[sqlx::test]
 async fn audit_200_empty_state_lalu_filter_app_bekerja(pool: PgPool) {
     sync_permissions(&pool).await;
@@ -454,6 +478,10 @@ async fn audit_200_empty_state_lalu_filter_app_bekerja(pool: PgPool) {
 
     let app = app(pool.clone());
     let access = access_token(&app, "auditor@example.com").await;
+
+    // Tabel dibersihkan dulu: membaca log audit sendiri tidak diaudit, jadi
+    // empty state di bawah benar-benar menguji tabel kosong.
+    kosongkan_audit(&pool).await;
 
     let kosong = get(&app, "/console/audit", &access).await;
     assert_eq!(kosong.status(), StatusCode::OK);

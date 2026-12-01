@@ -33,9 +33,11 @@ use crate::console::ConsoleSession;
 use crate::console::helpers;
 use crate::console::views::ErrorPage;
 use crate::db::apps::{self, App};
+use crate::db::oauth_consents as db_consents;
 use crate::db::rbac as db_rbac;
 use crate::db::users as db_users;
 use crate::domain::oauth::{self, AuthorizeError, AuthorizeRequest};
+use crate::domain::sso;
 use crate::error::AppError;
 use crate::middleware::csrf;
 use crate::state::AppState;
@@ -69,6 +71,12 @@ pub struct AuthorizeParams {
     pub code_challenge: Option<String>,
     #[serde(default)]
     pub code_challenge_method: Option<String>,
+    /// Mode OIDC: `none` berarti jangan tampilkan UI apa pun.
+    #[serde(default)]
+    pub prompt: String,
+    /// Nilai OIDC client; dibawa lewat form lalu kembali di id_token.
+    #[serde(default)]
+    pub nonce: Option<String>,
     #[serde(default)]
     pub decision: String,
     #[serde(default)]
@@ -87,6 +95,10 @@ impl AuthorizeParams {
             state: self.state.clone(),
             code_challenge: self.code_challenge.clone(),
             code_challenge_method: self.code_challenge_method.clone(),
+            prompt: self.prompt.trim().to_string(),
+            // Field form yang kosong datang sebagai `Some("")`; ubah jadi
+            // `None` supaya id_token tidak menggemakan nonce kosong.
+            nonce: self.nonce.clone().filter(|nonce| !nonce.is_empty()),
         }
     }
 }
@@ -98,6 +110,10 @@ struct Prepared {
     scopes: Vec<String>,
     user_id: Uuid,
     session_id: Uuid,
+    /// Sesi SSO yang mengesahkan permintaan; `None` kalau tidak tertaut.
+    sso_id: Option<Uuid>,
+    /// Pasangan (user, app) ini pernah menyetujui scope yang diminta.
+    remembered: bool,
 }
 
 /// Kegagalan saat menyiapkan permintaan.
@@ -131,6 +147,10 @@ pub struct ConsentPage {
     pub state: String,
     pub code_challenge: String,
     pub code_challenge_method: String,
+    /// Dibawa lewat form supaya keputusan POST tahu mode permintaannya.
+    pub prompt: String,
+    /// Nilai OIDC client; kembali di id_token setelah kode ditukar.
+    pub nonce: String,
 }
 
 impl ConsentPage {
@@ -159,6 +179,18 @@ async fn authorize_page(
         return Redirect::to("/console/login").into_response();
     };
 
+    // Consent yang diingat dilewati: kunjungan berikut langsung dapat kode,
+    // baik mode interaktif maupun `prompt=none`.
+    if prepared.remembered {
+        return issue_and_redirect(&state, &prepared).await;
+    }
+
+    // Mode diam tanpa persetujuan tersimpan tidak boleh menampilkan halaman:
+    // jawab redirect `consent_required` sesuai spec OIDC.
+    if oauth::is_silent(&prepared.request) {
+        return silent_consent_required(&prepared);
+    }
+
     let (token, _) = csrf::token(&jar);
     let page = ConsentPage {
         csrf: token.clone(),
@@ -184,6 +216,8 @@ async fn authorize_page(
             .code_challenge_method
             .clone()
             .unwrap_or_default(),
+        prompt: prepared.request.prompt.clone(),
+        nonce: prepared.request.nonce.clone().unwrap_or_default(),
     };
 
     match page.render() {
@@ -226,19 +260,41 @@ async fn authorize_submit(
         Err(Problem::Internal) => return AppError::Internal.into_response(),
     };
 
-    let state_param = prepared.request.state.as_deref();
-
     if params.decision != "allow" {
         // `deny` (dan nilai tak dikenal) diperlakukan sama: pengguna tidak
         // memberi izin, dan client tetap harus tahu lewat redirect yang sah.
+        // Berlaku juga untuk `prompt=none`: penolakan diam menjawab
+        // `access_denied`, bukan halaman error.
         let mut query = vec![("error", "access_denied")];
-        if let Some(value) = state_param {
+        if let Some(value) = prepared.request.state.as_deref() {
             query.push(("state", value));
         }
         let target = oauth::append_query(&prepared.request.redirect_uri, &query);
         return Redirect::to(&target).into_response();
     }
 
+    // Persetujuan diingat supaya kunjungan berikut tidak bertanya lagi.
+    if let Err(err) = db_consents::remember(
+        &state.pool,
+        prepared.user_id,
+        prepared.app.id,
+        &prepared.scopes,
+    )
+    .await
+    {
+        tracing::error!(error = %err, "gagal menyimpan persetujuan oauth");
+        return AppError::Internal.into_response();
+    }
+
+    issue_and_redirect(&state, &prepared).await
+}
+
+/// Terbitkan kode lalu redirect ke client dengan `code` (+ `state`).
+///
+/// Dipakai submit yang disetujui, kunjungan ulang yang consent-nya diingat,
+/// dan `prompt=none` yang lolos diam-diam: ketiganya berakhir di titik yang
+/// sama supaya tidak ada tiga cara menerbitkan kode.
+async fn issue_and_redirect(state: &AppState, prepared: &Prepared) -> Response {
     let grant = oauth::CodeGrant {
         app_id: prepared.app.id,
         user_id: prepared.user_id,
@@ -247,6 +303,8 @@ async fn authorize_submit(
         scope: &prepared.scopes,
         code_challenge: prepared.request.code_challenge.as_deref(),
         challenge_method: prepared.request.code_challenge_method.as_deref(),
+        sso_id: prepared.sso_id,
+        nonce: prepared.request.nonce.as_deref(),
     };
     let code = match oauth::issue_code(&state.pool, &grant).await {
         Ok(code) => code,
@@ -254,7 +312,18 @@ async fn authorize_submit(
     };
 
     let mut query = vec![("code", code.as_str())];
-    if let Some(value) = state_param {
+    if let Some(value) = prepared.request.state.as_deref() {
+        query.push(("state", value));
+    }
+    let target = oauth::append_query(&prepared.request.redirect_uri, &query);
+    Redirect::to(&target).into_response()
+}
+
+/// Jawaban `prompt=none` saat consent belum pernah diberikan: redirect error
+/// `consent_required`, bukan halaman — mode diam tidak boleh menampilkan UI.
+fn silent_consent_required(prepared: &Prepared) -> Response {
+    let mut query = vec![("error", "consent_required")];
+    if let Some(value) = prepared.request.state.as_deref() {
         query.push(("state", value));
     }
     let target = oauth::append_query(&prepared.request.redirect_uri, &query);
@@ -326,12 +395,35 @@ async fn prepare(
 
     let scopes = oauth::granted_scopes(&available, &request.scope).map_err(Problem::Rejected)?;
 
+    // Sesi SSO induk: dari baris sesi core (`sid` token), atau langsung id SSO
+    // kalau token lahir dari pertukaran SSO. Tanpa tautan, kode tetap terbit
+    // tetapi tidak ikut logout sentral.
+    let sso_id = match Uuid::parse_str(&claims.sid) {
+        Ok(sid) => sso::resolve_sso_id(state, sid)
+            .await
+            .map_err(|_| Problem::Internal)?,
+        Err(_) => None,
+    };
+
+    // Consent dianggap cukup kalau setiap scope yang diminta tercakup dalam
+    // persetujuan yang pernah disimpan pasangan ini.
+    let remembered = match db_consents::find_scopes(&state.pool, user_id, app.id).await {
+        Ok(Some(stored)) => scopes.iter().all(|scope| stored.contains(scope)),
+        Ok(None) => false,
+        Err(err) => {
+            tracing::error!(error = %err, "gagal membaca persetujuan oauth");
+            return Err(Problem::Internal);
+        }
+    };
+
     Ok(Prepared {
         app,
         request,
         scopes,
         user_id,
         session_id,
+        sso_id,
+        remembered,
     })
 }
 

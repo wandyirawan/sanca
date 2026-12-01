@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, user_id, app_id, refresh_hash, user_agent, expires_at\n        FROM sessions\n        WHERE refresh_hash = $1\n          AND revoked_at IS NULL\n          AND expires_at > now()\n        ",
+  "query": "\n        SELECT id, user_id, app_id, refresh_hash, user_agent, expires_at,\n               sso_id\n        FROM sessions\n        WHERE refresh_hash = $1\n          AND revoked_at IS NULL\n          AND expires_at > now()\n        ",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "expires_at"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "sso_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sessions",
+            "name": "sso_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -81,8 +92,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "8bc988dab420a025340adbb97f78d2d10fe1c7c70940c7dcc54d2555ba971eef"
+  "hash": "eaa05200f2fa34ef3e4fb62ea36be447fcf0a16dc74d6c0dc6119baa8810c8e7"
 }

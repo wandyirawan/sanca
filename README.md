@@ -20,19 +20,30 @@ Nama `sanca` (ular sanca): penjaga gerbang yang senyap.
 
 ## Status project
 
-Belum bisa dipakai sebagai IAM. Yang ada baru kerangka + skema database.
+Inti IAM selesai dan teruji (23 file test integrasi hijau): login/logout/refresh
+dengan rotasi, JWT RS256 + JWKS + rotasi key, RBAC per app dengan registry route
+fail-closed, console admin (users + filter status, apps, matriks RBAC, audit),
+OAuth2 authorize + PKCE + `client_credentials`, registrasi publik yang lahir
+`pending` (disetujui admin via console), self-service (`/api/users/me`,
+ganti password, atribut), dan hirarki ringan lewat atribut `manager`.
 
 | Bagian | Status |
 |---|---|
-| Crate Rust (axum 0.8, edition 2024), `/healthz`, tracing, request-id | selesai |
-| Skema PostgreSQL 18 (11 tabel: users, apps, sessions, rbac, audit, signing_keys) | selesai |
+| Crate Rust (axum 0.8, edition 2024), `/healthz` + `/readyz`, tracing, request-id | selesai |
+| Skema PostgreSQL 18 (users, apps, sessions, rbac, audit, signing_keys, oauth) | selesai |
 | Query inti: users, apps + credential, sessions, audit, signing keys, `resolve_scope` | selesai |
-| Login/logout/refresh, JWT + JWKS | belum |
-| App registry + M2M token (`client_credentials`) | belum |
-| RBAC enforcement middleware + registry route | belum |
-| Console admin (login, users, apps, RBAC matrix, audit) | belum |
-| OAuth2 authorize + PKCE | belum |
-| Metrik, OpenAPI, CI, image Docker teruji | belum |
+| Login/logout/refresh, JWT + JWKS + `key rotate`/`retire` | selesai |
+| App registry + M2M token (`client_credentials`) | selesai |
+| RBAC enforcement middleware + registry route | selesai |
+| Console admin (login, users + atribut + filter, apps, RBAC matrix, audit) | selesai |
+| OAuth2 authorize + PKCE | selesai |
+| Register publik + persetujuan + self-service + user attributes | selesai |
+| Discovery OpenID, metrics JSON, graceful shutdown | selesai |
+| Metrik Prometheus, OpenAPI, CI, image Docker teruji | belum |
+
+Yang sengaja tidak ditiru dari Mangosteen: worker upload log ke S3 (diganti
+Alloy → Loki), cache Valkey (tidak perlu di MVP), fallback HS256 (fail-fast
+lebih aman), dan bootstrap admin via env (diganti `sanca user create`).
 
 Rencana lengkap per phase, invariant, model data, dan keputusan desain ada di
 [`AGENTS.md`](AGENTS.md) — dokumen itu sumber kebenaran, bukan README ini.

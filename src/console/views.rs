@@ -65,6 +65,9 @@ pub struct UserRowView {
 pub struct UsersData {
     pub rows: Vec<UserRowView>,
     pub q: String,
+    /// Filter status aktif (`active`, `disabled`, `pending`); kosong = semua.
+    /// Nilai asing tidak pernah sampai sini, handler menormalkannya lebih dulu.
+    pub status: String,
     pub limit: i64,
     pub offset: i64,
     pub total: i64,
@@ -111,6 +114,28 @@ impl UsersData {
     pub fn range_label(&self) -> String {
         format!("{}-{} dari {}", self.first(), self.last(), self.total)
     }
+
+    /// Label Indonesia untuk filter status yang sedang aktif.
+    pub fn status_label(&self) -> &'static str {
+        match self.status.as_str() {
+            "active" => "Aktif",
+            "disabled" => "Nonaktif",
+            "pending" => "Menunggu persetujuan",
+            _ => "",
+        }
+    }
+}
+
+/// Satu atribut untuk modal detail: nilai JSON dirender jadi teks pendek.
+pub struct AttributeView {
+    pub key: String,
+    pub value: String,
+}
+
+/// Orang di sekitar user: atasan atau bawahan langsung.
+pub struct PersonView {
+    pub id: String,
+    pub name: String,
 }
 
 /// Notifikasi hasil aksi. Dibawa lewat query `?ok=`/`?err=` setelah redirect,
@@ -203,6 +228,12 @@ pub struct UserDetailFields {
     pub token_version: i32,
     pub created_at: String,
     pub role_names: Vec<String>,
+    /// Atribut bebas, terurut kunci; nilai non-string tampil sebagai JSON ringkas.
+    pub attributes: Vec<AttributeView>,
+    /// Atasan langsung dari atribut `manager`, kalau usernya masih ada.
+    pub manager: Option<PersonView>,
+    /// Bawahan langsung: user yang atribut `manager`-nya menunjuk ke user ini.
+    pub reports: Vec<PersonView>,
 }
 
 /// Modal detail user (respons HTMX).

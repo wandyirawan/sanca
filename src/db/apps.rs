@@ -28,6 +28,7 @@ pub struct App {
     pub access_ttl_secs: i32,
     pub refresh_ttl_secs: i32,
     pub redirect_uris: Vec<String>,
+    pub post_logout_redirect_uris: Vec<String>,
 }
 
 /// Kredensial client untuk satu app. Hash secret tidak pernah keluar dari db layer
@@ -46,7 +47,8 @@ pub async fn by_slug(pool: &PgPool, slug: &str) -> Result<Option<App>, sqlx::Err
         App,
         r#"
         SELECT id, slug, name, description, kind AS "kind: AppKind",
-               is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris
+               is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris,
+               post_logout_redirect_uris
         FROM apps
         WHERE slug = $1
         "#,
@@ -62,11 +64,35 @@ pub async fn by_id(pool: &PgPool, id: Uuid) -> Result<Option<App>, sqlx::Error> 
         App,
         r#"
         SELECT id, slug, name, description, kind AS "kind: AppKind",
-               is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris
+               is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris,
+               post_logout_redirect_uris
         FROM apps
         WHERE id = $1
         "#,
         id,
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Cari app aktif yang mendaftarkan URI pulang logout ini.
+///
+/// Dipakai `end_session`: redirect setelah logout hanya ke URI yang terdaftar
+/// persis di salah satu app aktif, supaya endpoint logout tidak jadi open
+/// redirect.
+pub async fn by_logout_uri(pool: &PgPool, uri: &str) -> Result<Option<App>, sqlx::Error> {
+    sqlx::query_as!(
+        App,
+        r#"
+        SELECT id, slug, name, description, kind AS "kind: AppKind",
+               is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris,
+               post_logout_redirect_uris
+        FROM apps
+        WHERE is_active
+          AND $1 = ANY(post_logout_redirect_uris)
+        LIMIT 1
+        "#,
+        uri,
     )
     .fetch_optional(pool)
     .await
@@ -78,7 +104,8 @@ pub async fn list(pool: &PgPool, limit: i64, offset: i64) -> Result<Vec<App>, sq
         App,
         r#"
         SELECT id, slug, name, description, kind AS "kind: AppKind",
-               is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris
+               is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris,
+               post_logout_redirect_uris
         FROM apps
         ORDER BY slug
         LIMIT $1 OFFSET $2
@@ -104,7 +131,8 @@ pub async fn insert(
         INSERT INTO apps (id, slug, name, kind, description)
         VALUES ($1, $2, $3, $4, $5)
         RETURNING id, slug, name, description, kind AS "kind: AppKind",
-                  is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris
+                  is_active, access_ttl_secs, refresh_ttl_secs, redirect_uris,
+               post_logout_redirect_uris
         "#,
         Uuid::now_v7(),
         slug,

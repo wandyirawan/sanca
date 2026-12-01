@@ -14,12 +14,14 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::api::users::UserResponse;
 use crate::auth::jwt::{Claims, sign_access};
 use crate::auth::password::verify_password;
 use crate::db::apps::{self, App};
 use crate::db::users::{self, User, UserStatus};
 use crate::db::{rbac, sessions};
 use crate::domain::audit::{self, ActorType, Event};
+use crate::domain::users as domain_users;
 use crate::error::AppError;
 use crate::middleware::ratelimit::{PeerAddr, client_ip};
 use crate::state::AppState;
@@ -34,6 +36,7 @@ const MAX_USER_AGENT: usize = 512;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/auth/login", post(login))
+        .route("/api/auth/register", post(register))
         .route("/api/auth/refresh", post(refresh))
         .route("/api/auth/logout", post(logout))
 }
@@ -48,6 +51,18 @@ pub struct LoginRequest {
 #[derive(Debug, Deserialize)]
 pub struct RefreshRequest {
     pub refresh_token: String,
+}
+
+/// Batas panjang nama tampilan, sama dengan endpoint admin.
+const MAX_DISPLAY_NAME: usize = 200;
+
+/// Body pendaftaran mandiri. `display_name` opsional; status selalu `pending`.
+#[derive(Debug, Deserialize)]
+pub struct RegisterRequest {
+    pub email: String,
+    pub password: String,
+    #[serde(default)]
+    pub display_name: String,
 }
 
 /// Bentuk respons login/refresh. `expires_in` dalam detik, mengikuti access TTL app.
@@ -135,6 +150,67 @@ async fn check_credentials(
             Ok(None)
         }
     }
+}
+
+/// Pendaftaran mandiri. Lahir `pending`: belum bisa login sebelum admin
+/// mengaktifkan, jadi endpoint ini antrean persetujuan, bukan pintu masuk.
+///
+/// Batas 5 pendaftaran per 5 menit per IP (kunci email dikosongkan supaya satu
+/// batas berlaku per alamat). Percobaan yang lolos validasi bentuk — berhasil
+/// maupun duplikat — ikut dihitung; request 400 karena bentuknya salah tidak
+/// dihitung supaya salah ketik tidak memblokir pengguna sah.
+async fn register(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    peer: PeerAddr,
+    Json(body): Json<RegisterRequest>,
+) -> Result<(StatusCode, Json<UserResponse>), AppError> {
+    let ip = client_ip(&headers, peer.0);
+
+    if state.login_limiter.is_blocked("", &ip) {
+        return Err(AppError::TooManyRequests);
+    }
+
+    if body.display_name.chars().count() > MAX_DISPLAY_NAME {
+        return Err(AppError::BadRequest(
+            "display_name terlalu panjang".to_string(),
+        ));
+    }
+
+    let user = match domain_users::register(&state, &body.email, &body.password, &body.display_name)
+        .await
+    {
+        Ok(user) => user,
+        Err(err @ AppError::Conflict(_)) => {
+            state.login_limiter.record_failure("", &ip);
+            record_register_rejected(&state, &headers, 409);
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
+
+    state.login_limiter.record_failure("", &ip);
+
+    // Registrasi publik tidak punya app pemanggil; dicatat memakai slug `core`
+    // tempat persetujuan dilakukan, dengan pelaku = user yang baru lahir.
+    let event = Event::new("core", "auth.register", ActorType::User)
+        .actor(Some(user.id))
+        .request("POST", "/api/auth/register", &headers)
+        .status(201);
+    audit::record(&state.pool, event);
+
+    Ok((StatusCode::CREATED, Json(UserResponse::from(user))))
+}
+
+/// Catat pendaftaran yang ditolak karena email sudah terdaftar.
+fn record_register_rejected(state: &AppState, headers: &HeaderMap, status: u16) {
+    // Email tidak ikut ke metadata, sama seperti login gagal: respons boleh
+    // menyebut konflik, tetapi jejak audit tidak menyimpan daftar email.
+    let event = Event::new("core", "auth.register_rejected", ActorType::User)
+        .request("POST", "/api/auth/register", headers)
+        .status(status)
+        .metadata(serde_json::json!({ "reason": "email_taken" }));
+    audit::record(&state.pool, event);
 }
 
 /// Rotasi: sesi lama dicabut, sesi baru dibuat, token baru diterbitkan.
@@ -251,12 +327,17 @@ async fn start_session(
 
     let session_id = sessions::insert(
         &state.pool,
-        user_id,
-        app.id,
-        &refresh_hash,
-        expires_at,
-        &user_agent,
-        ip,
+        &sessions::NewSession {
+            user_id,
+            app_id: app.id,
+            refresh_hash: &refresh_hash,
+            expires_at,
+            user_agent: &user_agent,
+            ip,
+            // Login API langsung (bukan browser): tidak menaut ke sesi SSO
+            // mana pun.
+            sso_id: None,
+        },
     )
     .await?;
 

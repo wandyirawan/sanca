@@ -166,6 +166,7 @@ pub async fn run_user_command(command: &UserCommand) -> anyhow::Result<()> {
                 display_name,
                 *superadmin,
                 config.argon2_pepper_version,
+                users::UserStatus::Active,
             )
             .await
             .context("gagal menyimpan user")?;

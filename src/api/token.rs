@@ -60,6 +60,9 @@ pub struct TokenResponse {
     pub scope: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
+    /// JWT identitas OIDC; hanya ada pada grant yang melibatkan manusia.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
 }
 
 /// Titik masuk: pilih grant, lalu tempelkan `Cache-Control: no-store`.
@@ -131,7 +134,7 @@ async fn client_credentials(state: &AppState, headers: &HeaderMap) -> Response {
         .status(200);
     audit::record(&state.pool, event);
 
-    token_response(access_token, app.access_ttl_secs as i64, &[], None)
+    token_response(access_token, app.access_ttl_secs as i64, &[], None, None)
 }
 
 /// Grant `authorization_code`: kode sekali pakai + PKCE.
@@ -188,6 +191,12 @@ async fn authorization_code(state: &AppState, headers: &HeaderMap, params: &Para
         return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
     };
 
+    let Some(id_token) =
+        sign_id_token_for(state, &app, &user, exchanged.auth_time, exchanged.nonce)
+    else {
+        return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
+    };
+
     let event = Event::new(&app.slug, "token.authorization_code", ActorType::User)
         .actor(Some(user.id))
         .app(Some(app.id))
@@ -200,6 +209,7 @@ async fn authorization_code(state: &AppState, headers: &HeaderMap, params: &Para
         app.access_ttl_secs as i64,
         &claims.scope,
         Some(exchanged.refresh_token),
+        Some(id_token),
     )
 }
 
@@ -250,6 +260,12 @@ async fn refresh_grant(state: &AppState, headers: &HeaderMap, params: &Params) -
         return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
     };
 
+    // Nonce tidak dibawa lewat refresh: id_token baru mengulang `auth_time`
+    // login asal tanpa mengulang nonce client.
+    let Some(id_token) = sign_id_token_for(state, &app, &user, rotated.auth_time, None) else {
+        return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");
+    };
+
     let event = Event::new(&app.slug, "token.refresh_token", ActorType::User)
         .actor(Some(user.id))
         .app(Some(app.id))
@@ -262,6 +278,7 @@ async fn refresh_grant(state: &AppState, headers: &HeaderMap, params: &Params) -
         app.access_ttl_secs as i64,
         &claims.scope,
         Some(rotated.refresh_token),
+        Some(id_token),
     )
 }
 
@@ -532,12 +549,46 @@ fn sign_token(state: &AppState, claims: &Claims) -> Option<String> {
     }
 }
 
+/// Susun dan tandatangani id_token untuk grant yang melibatkan manusia.
+///
+/// `auth_time` adalah momen login asal (dibuatnya sesi SSO), bukan momen
+/// token ini diterbitkan — client bisa menilai umur sesi dari selisihnya.
+fn sign_id_token_for(
+    state: &AppState,
+    app: &App,
+    user: &User,
+    auth_time: OffsetDateTime,
+    nonce: Option<String>,
+) -> Option<String> {
+    use crate::auth::jwt::{IdClaims, sign_id_token};
+
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let claims = IdClaims {
+        iss: state.config.iam_public_url.clone(),
+        sub: user.id.to_string(),
+        aud: app.slug.clone(),
+        exp: now + app.access_ttl_secs as i64,
+        iat: now,
+        auth_time: auth_time.unix_timestamp(),
+        nonce,
+    };
+
+    match sign_id_token(&state.signing, &claims) {
+        Ok(token) => Some(token),
+        Err(err) => {
+            tracing::error!(error = %err, "gagal menandatangani id token");
+            None
+        }
+    }
+}
+
 /// Bentuk respons sukses untuk ketiga grant.
 fn token_response(
     access_token: String,
     expires_in: i64,
     scope: &[String],
     refresh_token: Option<String>,
+    id_token: Option<String>,
 ) -> Response {
     Json(TokenResponse {
         access_token,
@@ -545,6 +596,7 @@ fn token_response(
         expires_in,
         scope: scope.join(" "),
         refresh_token,
+        id_token,
     })
     .into_response()
 }

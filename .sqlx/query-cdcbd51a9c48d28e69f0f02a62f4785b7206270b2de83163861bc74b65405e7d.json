@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT code_hash, app_id, user_id, session_id, redirect_uri, scope,\n               code_challenge, challenge_method, expires_at, consumed_at\n        FROM oauth_codes\n        WHERE code_hash = $1\n          AND consumed_at IS NULL\n          AND expires_at > now()\n        ",
+  "query": "\n        UPDATE oauth_codes\n        SET consumed_at = now()\n        WHERE code_hash = $1\n          AND consumed_at IS NULL\n          AND expires_at > now()\n        RETURNING code_hash, app_id, user_id, session_id, redirect_uri, scope,\n                  code_challenge, challenge_method, sso_id, nonce,\n                  expires_at, consumed_at\n        ",
   "describe": {
     "columns": [
       {
@@ -93,6 +93,28 @@
       },
       {
         "ordinal": 8,
+        "name": "sso_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "oauth_codes",
+            "name": "sso_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "nonce",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "oauth_codes",
+            "name": "nonce"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +125,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 11,
         "name": "consumed_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -128,9 +150,11 @@
       false,
       true,
       true,
+      true,
+      true,
       false,
       true
     ]
   },
-  "hash": "e580ffcd9f248939e4adc9f2b706b5080d432302b116ca2be1be7167a1090e80"
+  "hash": "cdcbd51a9c48d28e69f0f02a62f4785b7206270b2de83163861bc74b65405e7d"
 }

@@ -13,15 +13,20 @@ use axum::http::Method;
 pub enum AppScope {
     /// Boleh diakses tanpa token dan tidak terikat app mana pun.
     Public,
+    /// Token app mana pun yang masih aktif; `aud` dibaca dari token lalu
+    /// dicocokkan ke app yang terdaftar. Dipakai endpoint milik pemegang
+    /// token sendiri yang tidak terikat satu app (`/userinfo`).
+    AnyApp,
     /// Hanya untuk app `core`; token wajib ber-aud `core`.
     CoreOnly,
 }
 
 impl AppScope {
-    /// Slug app pemilik route. Route publik tidak punya app, jadi `None`.
+    /// Slug app pemilik route. Route publik dan lintas-app tidak punya satu
+    /// app tetap, jadi `None` — penegakan menyelesaikannya per request.
     pub const fn app_slug(self) -> Option<&'static str> {
         match self {
-            AppScope::Public => None,
+            AppScope::Public | AppScope::AnyApp => None,
             AppScope::CoreOnly => Some("core"),
         }
     }
@@ -72,6 +77,34 @@ const fn authenticated(method: Method, path: &'static str) -> RouteDef {
     }
 }
 
+/// Route login-wajib yang menerima token app mana pun yang masih aktif.
+///
+/// `aud` token menentukan app-nya; app yang tidak dikenal atau nonaktif
+/// ditolak 401 seperti token lintas app biasa.
+const fn any_app(method: Method, path: &'static str) -> RouteDef {
+    RouteDef {
+        method,
+        path,
+        access: Access::Authenticated,
+        scope: AppScope::AnyApp,
+        audit_action: None,
+    }
+}
+
+/// Route login-wajib yang tetap dicatat middleware audit.
+///
+/// Dipakai aksi tulis milik sendiri (ganti password, atribut) yang tidak
+/// menuntut permission tetapi jejaknya penting saat insiden.
+const fn authenticated_audit(method: Method, path: &'static str, action: &'static str) -> RouteDef {
+    RouteDef {
+        method,
+        path,
+        access: Access::Authenticated,
+        scope: AppScope::CoreOnly,
+        audit_action: Some(action),
+    }
+}
+
 /// Route terproteksi milik app `core` dengan satu permission wajib.
 ///
 /// Tanpa `audit_action`: tidak setiap route perlu meninggalkan jejak, dan
@@ -117,10 +150,19 @@ const fn protected_audit(
 /// permission tambahan.
 pub const ROUTES: &[RouteDef] = &[
     public(Method::GET, "/healthz"),
+    public(Method::GET, "/readyz"),
+    public(Method::GET, "/api/health/metrics"),
     public(Method::GET, "/.well-known/jwks.json"),
+    public(Method::GET, "/.well-known/openid-configuration"),
     public(Method::POST, "/api/auth/login"),
     public(Method::POST, "/api/auth/refresh"),
     public(Method::POST, "/api/auth/logout"),
+    // Logout sentral OIDC: publik seperti logout API, buktinya cookie SSO.
+    // Tanpa cookie yang sah, handler tetap membuang cookie lalu redirect.
+    public(Method::GET, "/oidc/end_session"),
+    // Registrasi mandiri: lahir `pending`, bukan pintu masuk. Rate limit dan
+    // audit ditangani handler karena route publik tidak punya klaim token.
+    public(Method::POST, "/api/auth/register"),
     public(Method::POST, "/api/oauth/token"),
     // Halaman consent OAuth2 butuh sesi console (aud `core`) tetapi tidak menuntut
     // permission: yang menentukan boleh atau tidak adalah keputusan pengguna di
@@ -178,8 +220,36 @@ pub const ROUTES: &[RouteDef] = &[
         "role.update_permissions",
     ),
     // Jejak audit hanya bisa dibaca, tidak ada route tulis dari console.
-    protected_audit(Method::GET, "/console/audit", "audit:read", "audit.read"),
+    // Membaca log audit sengaja TIDAK diaudit: kalau setiap pembacaan menulis
+    // baris baru, halaman ini mengaudit dirinya sendiri, empty state tidak
+    // pernah tercapai, dan log penuh oleh aktivitas melihat log.
+    protected(Method::GET, "/console/audit", "audit:read"),
     authenticated(Method::GET, "/api/auth/me"),
+    // Profil OIDC standar untuk pemegang token; melengkapi id_token. Token
+    // app mana pun boleh dipakai karena isinya milik pemegang token sendiri.
+    any_app(Method::GET, "/userinfo"),
+    // Akun sendiri: baca profil dan atribut cukup login; tulis (nama,
+    // password, atribut, penonaktifan) dicatat middleware audit. Tidak ada
+    // permission khusus karena yang diubah hanya milik pemegang token.
+    authenticated(Method::GET, "/api/users/me"),
+    authenticated_audit(Method::PATCH, "/api/users/me", "user.update"),
+    authenticated_audit(
+        Method::POST,
+        "/api/users/me/password",
+        "user.change_password",
+    ),
+    authenticated_audit(Method::DELETE, "/api/users/me", "user.deactivate"),
+    authenticated(Method::GET, "/api/users/me/attributes"),
+    authenticated_audit(
+        Method::PUT,
+        "/api/users/me/attributes",
+        "user.update_attributes",
+    ),
+    authenticated_audit(
+        Method::DELETE,
+        "/api/users/me/attributes/{key}",
+        "user.update_attributes",
+    ),
     protected_audit(Method::GET, "/api/roles", "role:read", "role.read"),
     protected_audit(Method::POST, "/api/roles", "role:write", "role.create"),
     protected(Method::GET, "/api/permissions", "role:read"),
@@ -216,6 +286,26 @@ pub const ROUTES: &[RouteDef] = &[
         "/api/users/{id}/roles/{role_id}",
         "role:write",
         "role.revoke",
+    ),
+    // Atribut milik user lain: baca butuh `user:read`, tulis `user:write`.
+    // Guard superadmin yang sama dengan PATCH user berlaku di domain.
+    protected_audit(
+        Method::GET,
+        "/api/users/{id}/attributes",
+        "user:read",
+        "user.read_attributes",
+    ),
+    protected_audit(
+        Method::PUT,
+        "/api/users/{id}/attributes",
+        "user:write",
+        "user.update_attributes",
+    ),
+    protected_audit(
+        Method::DELETE,
+        "/api/users/{id}/attributes/{key}",
+        "user:write",
+        "user.update_attributes",
     ),
 ];
 

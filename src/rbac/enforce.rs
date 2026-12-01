@@ -8,9 +8,9 @@ use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use crate::auth::extractor::authenticate;
+use crate::auth::extractor::{authenticate, authenticate_any};
 use crate::error::AppError;
-use crate::rbac::registry::{self, Access};
+use crate::rbac::registry::{self, Access, AppScope};
 use crate::state::AppState;
 
 /// Kebijakan sadar: klaim `role` yang memuat `superadmin` dianggap memiliki
@@ -46,14 +46,21 @@ pub async fn enforce(State(state): State<AppState>, mut request: Request, next: 
         return next.run(request).await;
     }
 
-    // Route ber-token selalu terikat satu app; tanpa slug tidak ada yang
-    // bisa diverifikasi, jadi perlakukan sebagai kesalahan konfigurasi.
-    let Some(slug) = route.scope.app_slug() else {
-        tracing::error!(%method, path = %path, "route ber-token tanpa app scope");
-        return AppError::Internal.into_response();
+    // Route lintas-app (`AnyApp`) menyelesaikan app dari klaim `aud` token;
+    // route lain memakai slug tetap dari registry. Keduanya berakhir 401 kalau
+    // token tidak cocok dengan app yang dituju.
+    let auth = match route.scope {
+        AppScope::AnyApp => authenticate_any(&state, request.headers()).await,
+        _ => {
+            let Some(slug) = route.scope.app_slug() else {
+                tracing::error!(%method, path = %path, "route ber-token tanpa app scope");
+                return AppError::Internal.into_response();
+            };
+            authenticate(&state, request.headers(), slug).await
+        }
     };
 
-    let auth = match authenticate(&state, request.headers(), slug).await {
+    let auth = match auth {
         Ok(auth) => auth,
         Err(err) => return err.into_response(),
     };

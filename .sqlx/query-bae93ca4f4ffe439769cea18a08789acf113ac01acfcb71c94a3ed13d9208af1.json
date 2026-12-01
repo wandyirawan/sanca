@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        INSERT INTO sessions (id, user_id, app_id, refresh_hash, expires_at, user_agent, ip)\n        VALUES ($1, $2, $3, $4, $5, $6, $7::text::inet)\n        RETURNING id\n        ",
+  "query": "\n        INSERT INTO sessions (id, user_id, app_id, refresh_hash, expires_at, user_agent, ip, sso_id)\n        VALUES ($1, $2, $3, $4, $5, $6, $7::text::inet, $8)\n        RETURNING id\n        ",
   "describe": {
     "columns": [
       {
@@ -23,12 +23,13 @@
         "Text",
         "Timestamptz",
         "Text",
-        "Text"
+        "Text",
+        "Uuid"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "4a3467ac82ac77557c6184672c03f329fbecf3398c9551b3d4d9a0cccdc5d711"
+  "hash": "bae93ca4f4ffe439769cea18a08789acf113ac01acfcb71c94a3ed13d9208af1"
 }

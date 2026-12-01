@@ -6,7 +6,9 @@
   <tr>
     <td colspan="6" class="py-8 text-center text-sm opacity-70">
       {% if data.q.trim().is_empty() %}
-        {% if data.any_user %}
+        {% if !data.status.is_empty() %}
+        Tidak ada pengguna berstatus "{{ data.status_label() }}".
+        {% else if data.any_user %}
         Tidak ada pengguna di halaman ini. Kembali ke halaman pertama lewat tombol di bawah.
         {% else %}
         Belum ada pengguna selain Anda. Pengguna adalah akun yang boleh masuk ke aplikasi di

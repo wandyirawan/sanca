@@ -32,10 +32,24 @@
   <input id="user-search" type="search" name="q" value="{{ data.q }}" autocomplete="off"
          placeholder="potongan email atau nama"
          class="input input-bordered input-sm w-full"
-         hx-get="/console/users/rows"
+         hx-get="/console/users/rows?status={{ data.status }}"
          hx-trigger="keyup changed delay:300ms, search"
          hx-target="#user-rows" hx-swap="outerHTML" hx-push-url="false">
 </form>
+
+{# Filter status untuk antrean persetujuan (?status=pending). Tautan biasa
+   supaya tetap jalan tanpa JavaScript; pencarian HTMX membawa status lewat
+   URL di input di atas. #}
+<div class="mt-3 flex flex-wrap gap-1" role="group" aria-label="Filter status">
+  <a class="btn btn-xs {% if data.status == "" %}btn-active{% else %}btn-ghost{% endif %}"
+     href="/console/users?q={{ data.q|urlencode }}">Semua</a>
+  <a class="btn btn-xs {% if data.status == "active" %}btn-active{% else %}btn-ghost{% endif %}"
+     href="/console/users?q={{ data.q|urlencode }}&amp;status=active">Aktif</a>
+  <a class="btn btn-xs {% if data.status == "pending" %}btn-active{% else %}btn-ghost{% endif %}"
+     href="/console/users?q={{ data.q|urlencode }}&amp;status=pending">Menunggu</a>
+  <a class="btn btn-xs {% if data.status == "disabled" %}btn-active{% else %}btn-ghost{% endif %}"
+     href="/console/users?q={{ data.q|urlencode }}&amp;status=disabled">Nonaktif</a>
+</div>
 
 <div class="mt-4 overflow-x-auto rounded-box border border-base-300">
   <table class="table table-zebra table-sm">

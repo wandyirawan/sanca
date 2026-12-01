@@ -35,6 +35,76 @@ fn test_state(pool: PgPool) -> AppState {
     AppState::new(pool, config, signing)
 }
 
+/// GET satu path dan kembalikan status plus body string.
+async fn get_text(app: &axum::Router, uri: &str) -> (axum::http::StatusCode, String) {
+    use axum::http::StatusCode;
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    let status: StatusCode = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&body).to_string())
+}
+
+#[sqlx::test]
+async fn readyz_200_kalau_database_menjawab(pool: PgPool) {
+    let app = build_app(test_state(pool));
+
+    let (status, body) = get_text(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK, "readyz harus 200: {body}");
+
+    let json: serde_json::Value = serde_json::from_str(&body).expect("readyz harus JSON");
+    assert_eq!(json["status"], "ready");
+    assert_eq!(json["database"], "ok");
+}
+
+#[sqlx::test]
+async fn metrics_memuat_version_uptime_dan_pool(pool: PgPool) {
+    let app = build_app(test_state(pool));
+
+    let (status, body) = get_text(&app, "/api/health/metrics").await;
+    assert_eq!(status, StatusCode::OK, "metrics harus 200: {body}");
+
+    let json: serde_json::Value = serde_json::from_str(&body).expect("metrics harus JSON");
+    assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        json["uptime_secs"].as_u64().is_some(),
+        "uptime_secs angka: {json}"
+    );
+    assert!(
+        json["database"]["pool_size"].as_u64().unwrap_or(0) > 0,
+        "pool_size positif: {json}"
+    );
+    assert!(json.get("time").is_some(), "metrics memuat waktu: {json}");
+}
+
+#[sqlx::test]
+async fn openid_configuration_hanya_memuat_yang_ada(pool: PgPool) {
+    let app = build_app(test_state(pool));
+
+    let (status, body) = get_text(&app, "/.well-known/openid-configuration").await;
+    assert_eq!(status, StatusCode::OK, "discovery harus 200: {body}");
+
+    let json: serde_json::Value = serde_json::from_str(&body).expect("discovery harus JSON");
+    assert_eq!(json["issuer"], "https://iam.test");
+    assert_eq!(json["token_endpoint"], "https://iam.test/api/oauth/token");
+    assert_eq!(json["jwks_uri"], "https://iam.test/.well-known/jwks.json");
+    let grants = json["grant_types_supported"]
+        .as_array()
+        .expect("grant types array");
+    assert!(
+        grants.contains(&serde_json::json!("authorization_code")),
+        "authorization_code didukung: {json}"
+    );
+    assert!(
+        json.get("userinfo_endpoint").is_none(),
+        "yang belum ada tidak boleh diklaim: {json}"
+    );
+}
+
 #[sqlx::test]
 async fn healthz_returns_200_ok(pool: PgPool) {
     let app = build_app(test_state(pool));

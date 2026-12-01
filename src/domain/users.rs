@@ -7,9 +7,10 @@
 use uuid::Uuid;
 
 use crate::auth::extractor::AuthUser;
-use crate::auth::password::{PasswordError, hash_password};
+use crate::auth::password::{PasswordError, hash_password, verify_password};
 use crate::db::rbac;
-use crate::db::users::{self, UserDetail, UserStatus};
+use crate::db::users::{UserDetail, UserStatus};
+use crate::db::{sessions, users};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -37,16 +38,46 @@ pub fn is_superadmin(caller: &AuthUser) -> bool {
     caller.claims.role.iter().any(|role| role == "superadmin")
 }
 
+/// Bentuk email yang diterima: satu `@`, domain bertitik, tanpa spasi.
+///
+/// Sengaja ditulis tangan, bukan menarik dependensi validator, karena aturannya
+/// hanya ini. Email yang lolos di sini tetap dinormalisasi case-insensitive
+/// oleh kolom `citext` di database.
+pub fn validate_email(email: &str) -> Result<String, AppError> {
+    let bersih = email.trim();
+
+    if bersih.is_empty() {
+        return Err(AppError::BadRequest("email wajib diisi".to_string()));
+    }
+
+    if bersih.len() > 254 {
+        return Err(AppError::BadRequest("email terlalu panjang".to_string()));
+    }
+
+    let valid = !bersih.chars().any(char::is_whitespace) && {
+        let mut bagian = bersih.split('@');
+        match (bagian.next(), bagian.next(), bagian.next()) {
+            (Some(lokal), Some(domain), None) => {
+                !lokal.is_empty() && !domain.starts_with('.') && domain.contains('.')
+            }
+            _ => false,
+        }
+    };
+
+    if !valid {
+        return Err(AppError::BadRequest("email tidak valid".to_string()));
+    }
+
+    Ok(bersih.to_string())
+}
+
 /// Buat user baru. Hanya superadmin yang boleh membuat superadmin lain.
 pub async fn create_user(
     state: &AppState,
     caller: &AuthUser,
     input: NewUser,
 ) -> Result<UserDetail, AppError> {
-    let email = input.email.trim().to_string();
-    if email.is_empty() {
-        return Err(AppError::BadRequest("email wajib diisi".to_string()));
-    }
+    let email = validate_email(&input.email)?;
 
     if input.is_superadmin && !is_superadmin(caller) {
         return Err(AppError::Forbidden);
@@ -67,6 +98,7 @@ pub async fn create_user(
         display_name,
         input.is_superadmin,
         state.config.argon2_pepper_version,
+        UserStatus::Active,
     )
     .await
     .map_err(insert_error)?;
@@ -139,6 +171,108 @@ pub async fn update_user(
     users::detail(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)
+}
+
+/// Pendaftaran mandiri: lahir `pending` tanpa role apa pun.
+///
+/// Akun tidak bisa login sebelum admin mengaktifkannya (lihat
+/// `check_credentials` di API auth), jadi endpoint register publik ini adalah
+/// antrean persetujuan, bukan pintu masuk. Tidak ada `caller` karena pendaftar
+/// belum punya identitas di sistem.
+pub async fn register(
+    state: &AppState,
+    email: &str,
+    password: &str,
+    display_name: &str,
+) -> Result<UserDetail, AppError> {
+    let email = validate_email(email)?;
+
+    let password_hash =
+        hash_password(password, &state.config.argon2_pepper).map_err(password_error_to_app)?;
+
+    let user = users::insert_with_flags(
+        &state.pool,
+        &email,
+        &password_hash,
+        display_name.trim(),
+        false,
+        state.config.argon2_pepper_version,
+        UserStatus::Pending,
+    )
+    .await
+    .map_err(insert_error)?;
+
+    users::detail(&state.pool, user.id)
+        .await?
+        .ok_or(AppError::Internal)
+}
+
+/// Ubah nama tampilan sendiri. Satu-satunya field profil yang boleh diubah
+/// tanpa hak admin; status dan password punya jalurnya masing-masing.
+pub async fn update_own_profile(
+    state: &AppState,
+    user_id: Uuid,
+    display_name: &str,
+) -> Result<UserDetail, AppError> {
+    if display_name.trim().is_empty() {
+        return Err(AppError::BadRequest("display_name wajib diisi".to_string()));
+    }
+
+    users::update_profile(&state.pool, user_id, Some(display_name.trim()), None)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+
+/// Ganti password sendiri: password lama wajib benar, lalu semua sesi di semua
+/// app dicabut sehingga pengguna login ulang di mana-mana.
+pub async fn change_own_password(
+    state: &AppState,
+    user_id: Uuid,
+    current_password: &str,
+    new_password: &str,
+) -> Result<(), AppError> {
+    let user = users::by_id(&state.pool, user_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    let cocok = verify_password(
+        current_password,
+        &user.password_hash,
+        user.pepper_version,
+        &state.config.argon2_pepper,
+    )
+    .map_err(|_| AppError::Internal)?;
+
+    if !cocok {
+        return Err(AppError::BadRequest("password saat ini salah".to_string()));
+    }
+
+    let hash =
+        hash_password(new_password, &state.config.argon2_pepper).map_err(password_error_to_app)?;
+    users::set_password(&state.pool, user_id, &hash)
+        .await?
+        .ok_or(AppError::Internal)?;
+
+    sessions::revoke_all_for_user(&state.pool, user_id).await?;
+    Ok(())
+}
+
+/// Nonaktifkan akun sendiri: status `disabled`, token dinaikkan versinya, dan
+/// seluruh sesi dicabut. Tidak bisa dipakai untuk akun lain.
+pub async fn deactivate_self(state: &AppState, user_id: Uuid) -> Result<UserDetail, AppError> {
+    users::detail(&state.pool, user_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    users::disable(&state.pool, user_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    sessions::revoke_all_for_user(&state.pool, user_id).await?;
+
+    users::detail(&state.pool, user_id)
+        .await?
+        .ok_or(AppError::Internal)
 }
 
 /// Pastikan pemanggil boleh mengubah user sasaran.

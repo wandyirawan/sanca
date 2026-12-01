@@ -1,0 +1,12 @@
+-- `oauth_codes.session_id` bisa berisi id sesi core ATAU id sesi SSO.
+--
+-- Alur SSO murni (access cookie kedaluwarsa, hanya cookie SSO yang dibawa)
+-- mengesahkan kode lewat sesi SSO yang tidak punya baris di `sessions`,
+-- jadi foreign key ke `sessions(id)` menolak kode yang sah dengan 500.
+-- Constraint dihapus; pembaca tunggal kolom ini adalah
+-- `domain::sso::resolve_sso_id`, yang memahami kedua namespace.
+--
+-- Menghapus baris SSO tetap aman: baris kode yang menempel ikut terhapus
+-- lewat cascade `sso_id`, dan sisa referensi di kolom ini kedaluwarsa dalam
+-- 60 detik mengikuti umur kode.
+ALTER TABLE oauth_codes DROP CONSTRAINT oauth_codes_session_id_fkey;
