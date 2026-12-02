@@ -18,6 +18,26 @@ Nama `sanca` (ular sanca): penjaga gerbang yang senyap.
 4. **Jejak pemanggil.** `audit_events.app_id` + `sessions.app_id` mencatat siapa (user
    atau service), dari app mana, route apa, kapan, status berapa.
 
+## Pembeda dari Mangosteen (bukan cuma bahasanya)
+
+Sanca adalah penerus semangat [Mangosteen](https://github.com/wandyirawan/mangosteen)
+(IAM Go). Pilihan Rust di sini cuma dieksekusi — desainnya yang benar-benar beda:
+
+| | Mangosteen | Sanca |
+|---|---|---|
+| Model tenant | satu tenant global | **multi-app first-class**: tiap token terikat satu app (`aud` + `azp`) |
+| Role | string tunggal, global | **`Vec<String>` per app** — `admin` di app A ≠ `admin` di app B |
+| Hak akses | cek role saja | **route-gated registry, fail-closed**: route tanpa permission deklarasi → tertutup, menu console ikut tidak dirender |
+| Jejak | log aplikasi saja | **tabel audit per app**: siapa, dari app mana, route apa, kapan, status |
+| Cache eksternal | wajib Valkey | tidak perlu (MVP) |
+| Fallback token | HS256 | RS256 saja, fail-fast — kesalahan konfigurasi langsung kentara |
+| Bootstrap admin | via env | CLI `sanca user create` — secret tidak lewat env |
+| Kontrak standar | — | OIDC discovery, OpenAPI, OAuth2 `client_credentials` + PKCE |
+| Konsol admin | web terpisah (crown) | satu binary: console HTML server-rendered (askama + HTMX + daisyUI) |
+
+Sengaja tidak ditiru dari Mangosteen: worker upload log ke S3 (diganti
+Alloy → Loki) dan cache Valkey (tidak perlu di MVP).
+
 ## Status project
 
 Inti IAM selesai dan teruji (23 file test integrasi hijau): login/logout/refresh
@@ -133,4 +153,7 @@ Secret tidak pernah masuk `Cargo.toml`, config file, argumen CLI, atau log.
 
 ## Lisensi
 
-MIT (lihat `LICENSE` bila sudah ditambahkan).
+[Apache-2.0](LICENSE) — sama seperti Keycloak. Bebas dipakai, dimodifikasi,
+didistribusikan (termasuk komersial), dengan patent grant eksplisit. Perangkat
+lunak disediakan **AS IS tanpa garansi** — risiko penggunaan (termasuk celah
+keamanan) ada pada pengguna, bukan pembuatnya.
