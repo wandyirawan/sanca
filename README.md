@@ -1,5 +1,7 @@
 # Sanca
 
+[![Powered by Rust](https://img.shields.io/badge/powered%20by-Rust-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+
 IAM service ringan — alternatif kecil untuk Keycloak — ditulis ulang di Rust dengan
 PostgreSQL. Satu binary, dua muka: REST API JSON untuk service lain, dan console admin
 HTML server-rendered (askama + HTMX + daisyUI, tanpa langkah build CSS).
