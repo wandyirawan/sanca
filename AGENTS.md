@@ -53,7 +53,7 @@ dan github.com/wandyirawan/sanca.
 
 | Layer | Pilihan | Versi |
 |---|---|---|
-| Rust | edition 2024, rustc | 1.99.1 |
+| Rust | edition 2024, rustc | 1.100.1 |
 | HTTP | axum | 0.8.9 |
 | Async | tokio | 1.54.1 |
 | DB | sqlx (postgres, macros, uuid, time, runtime-tokio, tls-rustls) | 0.9.0 |
@@ -116,7 +116,7 @@ config/ state/ error/ infrastruktur
 ├── AGENTS.md                        # dokumen ini = konteks + rencana
 ├── Cargo.toml                       # [lib] sanca (src/lib.rs) + [[bin]] sanca (src/main.rs)
 ├── Cargo.lock                        # di-commit (ini aplikasi, bukan library)
-├── rust-toolchain.toml              # pin 1.99.1 + components: rustfmt, clippy
+├── rust-toolchain.toml              # pin 1.100.1 + components: rustfmt, clippy
 ├── .env.example                     # nama variabel saja, tanpa nilai
 ├── .gitignore                        # /target, .env, *.pem
 ├── .dockerignore                     # /target, .git, .env — .sqlx HARUS ikut

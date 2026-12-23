@@ -72,7 +72,7 @@ Rencana lengkap per phase, invariant, model data, dan keputusan desain ada di
 
 ## Stack
 
-Rust 1.99.1 (edition 2024) · axum 0.8.9 · tokio 1.54 · sqlx 0.9 (macro, bukan ORM) ·
+Rust 1.100.1 (edition 2024) · axum 0.8.9 · tokio 1.54 · sqlx 0.9 (macro, bukan ORM) ·
 PostgreSQL 18 · argon2id · jsonwebtoken RS256 · askama 0.16 · HTMX 2 · daisyUI 5
 (CSS di-vendor, nol build) · tracing + Grafana Alloy → Loki.
 
